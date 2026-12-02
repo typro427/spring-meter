@@ -229,7 +229,7 @@ function tick(){ if (lastOk && !$('status').classList.contains('err')) {
 function showDash(){
   $('dashView').hidden = false;
   setStatus('Connecting…'); poll();
-  setInterval(poll, 30000); setInterval(tick, 5000); setInterval(updateTimers, 1000);
+  setInterval(poll, 10000); setInterval(tick, 5000); setInterval(updateTimers, 1000);
 }
 
 $('refreshBtn').addEventListener('click', poll);

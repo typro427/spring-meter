@@ -10,7 +10,7 @@ const path = require('path');
 const PORT = process.env.PORT || 10000;
 const DEVICE_ID = process.env.DEVICE_ID || '';
 const TOKEN = process.env.PARTICLE_TOKEN || '';
-const CACHE_MS = 15000; // reuse a reading for 15 s so many viewers = few API calls
+const CACHE_MS = 8000; // reuse a reading for 8 s so many viewers = few API calls
 
 const page = fs.readFileSync(path.join(__dirname, 'index.html'));
 let cache = { at: 0, status: 0, body: '' };

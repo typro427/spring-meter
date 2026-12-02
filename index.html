@@ -68,22 +68,8 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
     <div class="status" id="status"><b></b>Not connected</div>
   </div>
 
-  <section id="setupView" class="card setup" hidden>
-    <h2>Connect your Boron</h2>
-    <p class="note">Enter these once. They're saved only in this browser on this device, not on the website.</p>
-    <form id="setupForm">
-      <label for="devId">Device ID</label>
-      <input id="devId" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. e00fce68...">
-      <label for="tok">Particle access token</label>
-      <input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button type="submit">Connect</button>
-      <button type="button" class="ghost" id="demoBtn">Preview with sample data</button>
-    </form>
-    <p class="note">Device ID: console.particle.io → Devices → your Boron.<br>Token: docs.particle.io/reference/cloud-apis/access-tokens → "Create a token (browser-based)". Pick the longest expiry so the page keeps working.</p>
-  </section>
 
   <section id="dashView" hidden>
-    <div class="sample" id="sampleNote" hidden>Showing sample data. Connect your Boron to see real numbers.</div>
     <div class="hero" id="hero">
       <div>
         <div class="lbl">This hour so far</div>
@@ -105,7 +91,6 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 
     <div class="foot">
       <button class="ghost" id="refreshBtn">Refresh now</button>
-      <button class="ghost" id="changeBtn">Change device</button>
       <span class="note" id="totalNote"></span>
     </div>
   </section>
@@ -114,14 +99,10 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 <script>
 {
 const $ = id => document.getElementById(id);
-const KEY = 'springMeter';
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-let cfg = null, timer = null, last = null, lastOk = 0, demo = false;
+let last = null, lastOk = 0;
 
-function load(){ try{ return JSON.parse(localStorage.getItem(KEY)) }catch(e){ return null } }
-function save(c){ try{ localStorage.setItem(KEY, JSON.stringify(c)) }catch(e){} }
-function forget(){ try{ localStorage.removeItem(KEY) }catch(e){} }
 
 const fmt = n => Math.round(n).toLocaleString();
 // local-seconds -> Date read with UTC getters (avoids the phone's own timezone)
@@ -184,61 +165,31 @@ function render(x){
 }
 
 async function poll(){
-  if (demo) return;
   try {
-    const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(cfg.id)}/data`,
-      { headers: { Authorization: 'Bearer ' + cfg.token } });
-    if (r.status === 401) throw new Error('Token not accepted. Tap "Change device" to re-enter it.');
-    if (r.status === 404) throw new Error('Device or "data" variable not found. Is the new firmware flashed?');
-    if (!r.ok) throw new Error('Boron is offline or not responding');
-    const j = await r.json();
-    last = JSON.parse(j.result);
-    if (!last.ok) { setStatus('Boron is waiting for the clock to sync', ''); }
+    const r = await fetch('/api/data', { cache: 'no-store' });
+    const j = await r.json().catch(() => ({ error: 'Server is starting up, one moment' }));
+    if (!r.ok || j.error) throw new Error(j.error || 'Boron is offline or not responding');
+    last = j;
     render(last); lastOk = Date.now();
-    setStatus('Live · updated just now', 'live');
+    setStatus(last.ok ? 'Live · updated just now' : 'Boron is waiting for its clock to sync', 'live');
   } catch (e) {
     setStatus(e.message + (lastOk ? ' · showing last reading' : ''), 'err');
   }
 }
 
-function tick(){ if (lastOk && !demo && !$('status').classList.contains('err')) {
+function tick(){ if (lastOk && !$('status').classList.contains('err')) {
   const s = Math.round((Date.now() - lastOk) / 1000);
   setStatus('Live · updated ' + (s < 5 ? 'just now' : s + 's ago'), 'live'); } }
 
 function showDash(){
-  $('setupView').hidden = true; $('dashView').hidden = false;
-  $('sampleNote').hidden = !demo;
-  clearInterval(timer);
-  if (!demo) { setStatus('Connecting…'); poll(); timer = setInterval(poll, 30000); setInterval(tick, 5000); }
-}
-function showSetup(){
-  demo = false; clearInterval(timer);
-  $('dashView').hidden = true; $('setupView').hidden = false;
-  if (cfg) { $('devId').value = cfg.id; }
-  setStatus('Not connected');
+  $('dashView').hidden = false;
+  setStatus('Connecting…'); poll();
+  setInterval(poll, 30000); setInterval(tick, 5000);
 }
 
-function sample(){
-  const now = Math.floor(Date.now() / 1000), off = -new Date().getTimezoneOffset() * 60;
-  const loc = now + off, hNow = Math.floor((loc % 86400) / 3600);
-  const h = Array.from({length:24}, (_, i) => i === 0 ? Math.round(((loc % 3600) / 3600) * 24) : 20 + Math.round(6 * Math.sin((hNow - i) / 3.8) + (i % 5)));
-  const d = Array.from({length:14}, (_, i) => i === 0 ? h.slice(0, hNow + 1).reduce((a,b)=>a+b,0) : 520 + Math.round(50 * Math.sin(i / 2) - i * 4));
-  const w = Array.from({length:8}, (_, i) => i === 0 ? d.slice(0, 3).reduce((a,b)=>a+b,0) : 3700 + Math.round(180 * Math.cos(i)));
-  return { gpp: 10, now, off, gpm: 3.6, tot: 98765, ok: 1, h, d, w };
-}
+$('refreshBtn').addEventListener('click', poll);
 
-$('setupForm').addEventListener('submit', e => {
-  e.preventDefault();
-  const id = $('devId').value.trim(), token = $('tok').value.trim();
-  if (!id || !token) { setStatus('Enter both the device ID and token', 'err'); return; }
-  cfg = { id, token }; save(cfg); demo = false; showDash();
-});
-$('demoBtn').addEventListener('click', () => { demo = true; showDash(); render(sample()); setStatus('Sample data', ''); });
-$('refreshBtn').addEventListener('click', () => demo ? render(sample()) : poll());
-$('changeBtn').addEventListener('click', () => { if (!demo) { forget(); } showSetup(); });
-
-cfg = load();
-if (cfg && cfg.id && cfg.token) showDash(); else showSetup();
+showDash();
 }
 </script>
 </body>

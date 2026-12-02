@@ -25,6 +25,9 @@
 
 #include "Particle.h"
 
+// Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
+PRODUCT_VERSION(1);
+
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
 

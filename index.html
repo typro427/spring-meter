@@ -128,7 +128,7 @@ function sinceLast(){
 }
 
 // Leak watch: water running in every hour for LEAK_HOURS+ hours in a row, and still running now
-const LEAK_HOURS = 2;
+const LEAK_HOURS = 1;
 function checkLeak(x){
   const s = sinceLast();
   const running = s !== null && s < 10 * 60;           // a pulse in the last 10 minutes

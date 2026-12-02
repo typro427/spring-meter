@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spring Water Meter</title>
+<title>Water Meters</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -64,6 +64,18 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 .foot button{margin:0}
 .sample{background:#fff3cd;color:#5c4400;border-radius:10px;padding:8px 12px;font-size:14px;margin-bottom:12px}
 [hidden]{display:none!important}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:0 0 14px;padding-bottom:2px;scrollbar-width:none}
+.tabs a{flex:none;display:flex;align-items:center;min-height:44px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-decoration:none;font-weight:600;white-space:nowrap}
+.tabs a.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tabs a .dot{width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:8px}
+.meters{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:16px}
+.mchip{text-align:left;margin:0;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:10px 14px;min-height:64px;display:block;width:100%}
+.mchip.on{border-color:var(--water);box-shadow:0 0 0 2px var(--water) inset}
+.mchip .n{font-weight:600;display:flex;align-items:center;gap:6px}
+.mchip .v{font-size:14px;color:var(--mute);font-weight:400}
+.mchip .leakdot{width:9px;height:9px;border-radius:50%;background:var(--warn)}
+.empty{text-align:center;padding:40px 20px}
+.empty h2{margin-bottom:6px}
 .chead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:3px}
 .seg button{margin:0;background:transparent;color:var(--ink);min-height:40px;padding:0 14px;border-radius:9px;font-size:15px}
@@ -83,10 +95,14 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>Spring water meter</h1>
+    <h1 id="sysName">Water meters</h1>
     <div class="status" id="status"><b></b>Not connected</div>
   </div>
 
+
+  <nav class="tabs" id="tabs"></nav>
+  <div class="meters" id="meters" hidden></div>
+  <div class="card empty" id="empty" hidden><h2>No meters here yet</h2><p class="note">Meters for this system will show up here once their boards are installed and added.</p></div>
 
   <section id="dashView" hidden>
     <div class="leak" id="leak" hidden><strong id="leakHead"></strong><span id="leakText"></span></div>
@@ -136,6 +152,8 @@ const $ = id => document.getElementById(id);
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 let last = null, lastOk = 0, seenTot = null, seenTotAt = 0;
+let sites = null, sys = null, meter = null, pollGen = 0;
+const chipData = new Map();   // meter id -> latest data (for the meter buttons)
 const clock = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 
@@ -333,16 +351,21 @@ function render(x){
 }
 
 async function poll(){
+  if (!meter) return;
+  const gen = pollGen, id = meter.id;
   try {
-    const r = await fetch('/api/data', { cache: 'no-store' });
+    const r = await fetch('/api/data?m=' + encodeURIComponent(id), { cache: 'no-store' });
     const j = await r.json().catch(() => ({ error: 'Server is starting up, one moment' }));
+    if (gen !== pollGen) return;      // switched meters while waiting
     if (!r.ok || j.error) throw new Error(j.error || 'Boron is offline or not responding');
+    chipData.set(id, j); drawChips();
     if (seenTot !== null && j.tot !== seenTot) seenTotAt = Date.now();
     seenTot = j.tot;
     last = j;
     lastOk = Date.now(); render(last); updateTimers(); checkLeak(last);
     setStatus(last.ok ? 'Live · updated just now' : 'Boron is waiting for its clock to sync', 'live');
   } catch (e) {
+    if (gen !== pollGen) return;
     setStatus(e.message + (lastOk ? ' · showing last reading' : ''), 'err');
   }
 }
@@ -351,10 +374,84 @@ function tick(){ if (lastOk && !$('status').classList.contains('err')) {
   const s = Math.round((Date.now() - lastOk) / 1000);
   setStatus('Live · updated ' + (s < 5 ? 'just now' : s + 's ago'), 'live'); } }
 
-function showDash(){
-  $('dashView').hidden = false;
+function isLeaking(x){
+  if (!x || !x.lp) return false;
+  let n = 0; while (n < x.h.length && x.h[n] > 0) n++;
+  return (x.now - x.lp) < 600 && n >= LEAK_HOURS + 1;
+}
+
+function drawTabs(){
+  $('tabs').innerHTML = '';
+  sites.systems.forEach(sy => {
+    const a = document.createElement('a');
+    a.href = '#' + sy.slug; a.textContent = sy.name;
+    if (sy === sys) a.className = 'on';
+    if (sy.meters.some(m => isLeaking(chipData.get(m.id)))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Possible leak'; a.append(d); }
+    $('tabs').append(a);
+  });
+}
+
+function drawChips(){
+  drawTabs();
+  const box = $('meters');
+  box.hidden = !sys || sys.meters.length < 2;
+  if (box.hidden) return;
+  box.innerHTML = '';
+  sys.meters.forEach(m => {
+    const x = chipData.get(m.id), b = document.createElement('button');
+    b.className = 'mchip' + (m === meter ? ' on' : '');
+    const n = document.createElement('div'); n.className = 'n'; n.textContent = m.name;
+    if (isLeaking(x)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Possible leak'; n.append(d); }
+    const v = document.createElement('div'); v.className = 'v';
+    v.textContent = x ? x.gpm.toFixed(1) + ' gal/min · ' + fmt(x.d[0] * x.gpp) + ' gal today' : 'loading…';
+    b.append(n, v);
+    b.addEventListener('click', () => selectMeter(m));
+    box.append(b);
+  });
+}
+
+function selectMeter(m){
+  meter = m; pollGen++;
+  last = null; lastOk = 0; seenTot = null; seenTotAt = 0; hoverI = null; series = null;
+  $('dashView').hidden = !m;
+  $('leak').hidden = true;
+  drawChips();
+  if (!m) return;
+  ['hourNow','flow','today','since','next','sTot','sAvg','sPeak'].forEach(k => $(k).textContent = '–');
+  $('cSvg').innerHTML = ''; $('tip').hidden = true;
+  const cached = chipData.get(m.id);
+  if (cached) { last = cached; lastOk = Date.now(); render(last); updateTimers(); checkLeak(last); }
   setStatus('Connecting…'); poll();
+}
+
+function selectSystem(){
+  const slug = location.hash.slice(1);
+  sys = sites.systems.find(s => s.slug === slug) || sites.systems.find(s => s.meters.length) || sites.systems[0];
+  $('sysName').textContent = sys.name;
+  document.title = sys.name + ' · Water Meters';
+  $('empty').hidden = sys.meters.length > 0;
+  if (!sys.meters.length) { setStatus(''); $('status').className = 'status'; }
+  selectMeter(sys.meters[0] || null);
+}
+
+// Keep the other meters' buttons (and leak dots on the tabs) fresh
+async function pollOthers(){
+  if (!sites) return;
+  for (const m of sites.systems.flatMap(s => s.meters)) {
+    if (meter && m.id === meter.id) continue;
+    try { const r = await fetch('/api/data?m=' + encodeURIComponent(m.id), { cache: 'no-store' });
+      const j = await r.json(); if (r.ok && !j.error) chipData.set(m.id, j); } catch (e) {}
+  }
+  drawChips();
+}
+
+async function start(){
+  try { sites = await fetch('/api/sites', { cache: 'no-store' }).then(r => r.json()); }
+  catch (e) { setStatus('Could not load the list of meters', 'err'); return; }
+  selectSystem();
+  window.addEventListener('hashchange', selectSystem);
   setInterval(poll, 10000); setInterval(tick, 5000); setInterval(updateTimers, 1000);
+  pollOthers(); setInterval(pollOthers, 60000);
 }
 
 $('refreshBtn').addEventListener('click', poll);
@@ -370,7 +467,7 @@ svgEl.addEventListener('pointerdown', pick);
 svgEl.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hoverI = null; drawLine(); } });
 const chartRO = new ResizeObserver(() => drawLine()); chartRO.observe($('fig'));
 
-showDash();
+start();
 }
 </script>
 </body>

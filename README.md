@@ -6,4 +6,6 @@ Live water-usage dashboard for a Particle Boron counting pulses from a DAE AS320
 - `index.html` - the dashboard.
 - `firmware/spring-water-meter.ino` - Boron firmware.
 
-Render environment variables: `PARTICLE_TOKEN` (Particle access token, kept secret on Render) and `DEVICE_ID`.
+Water systems and their meters are listed in `sites.json` (one tab per system; add a meter with its name and Particle device ID).
+
+Render environment variable: `PARTICLE_TOKEN` (Particle access token, kept secret on Render).

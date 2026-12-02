@@ -3,14 +3,17 @@
     {
       "name": "Deerfield Water System",
       "slug": "deerfield",
-      "meters": []
+      "meters": [
+        {
+          "name": "Pool Well",
+          "id": "e00fce6899318aaf4001e037"
+        }
+      ]
     },
     {
       "name": "McCloud Mountain",
       "slug": "mccloud",
-      "meters": [
-        { "name": "Meter 1", "id": "e00fce6899318aaf4001e037" }
-      ]
+      "meters": []
     },
     {
       "name": "Springs Dock",

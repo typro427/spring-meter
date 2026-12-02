@@ -15,22 +15,29 @@ const CACHE_MS = 8000; // reuse a reading for 8 s so many viewers = few API call
 const page = fs.readFileSync(path.join(__dirname, 'index.html'));
 let cache = { at: 0, status: 0, body: '' };
 
+async function readVar(name) {
+  const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(DEVICE_ID)}/${name}`, {
+    headers: { Authorization: 'Bearer ' + TOKEN },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!r.ok) { const e = new Error('http ' + r.status); e.status = r.status; throw e; }
+  return JSON.parse((await r.json()).result);
+}
+
 async function readDevice() {
   if (!TOKEN || !DEVICE_ID) {
     return { status: 503, body: JSON.stringify({ error: 'Server not set up yet: add PARTICLE_TOKEN and DEVICE_ID in Render > Environment.' }) };
   }
   try {
-    const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(DEVICE_ID)}/data`, {
-      headers: { Authorization: 'Bearer ' + TOKEN },
-      signal: AbortSignal.timeout(20000),
-    });
-    if (r.status === 401) return { status: 502, body: JSON.stringify({ error: 'Particle token was rejected (expired?). Update PARTICLE_TOKEN in Render.' }) };
-    if (r.status === 404) return { status: 502, body: JSON.stringify({ error: 'Device or "data" variable not found.' }) };
-    if (!r.ok) return { status: 504, body: JSON.stringify({ error: 'Boron is offline or not responding' }) };
-    const j = await r.json();
-    JSON.parse(j.result); // make sure it is valid before passing it on
-    return { status: 200, body: j.result };
+    const [data, hist] = await Promise.all([
+      readVar('data'),
+      readVar('hist').catch(() => null),   // older firmware has no "hist"
+    ]);
+    if (hist) data.hist = hist;
+    return { status: 200, body: JSON.stringify(data) };
   } catch (e) {
+    if (e.status === 401) return { status: 502, body: JSON.stringify({ error: 'Particle token was rejected (expired?). Update PARTICLE_TOKEN in Render.' }) };
+    if (e.status === 404) return { status: 502, body: JSON.stringify({ error: 'Device or "data" variable not found.' }) };
     return { status: 504, body: JSON.stringify({ error: 'Boron is offline or not responding' }) };
   }
 }

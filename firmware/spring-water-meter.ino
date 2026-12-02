@@ -5,11 +5,13 @@
  * WIRING:  meter wire 1 -> D2,  meter wire 2 -> GND   (either way round)
  *
  * The board keeps its own history (survives reboots/power loss):
- *   - last 24 hours, hour by hour   (slot 0 = the current hour so far)
- *   - last 14 days, day by day      (slot 0 = today so far)
+ *   - last 7 days, hour by hour     (slot 0 = the current hour so far)
+ *   - last 30 days, day by day      (slot 0 = today so far)
  *   - last 8 weeks, week by week    (slot 0 = this week so far, weeks start Monday)
  *
- * The dashboard web page reads it all from one cloud variable called "data".
+ * Cloud variables read by the dashboard:
+ *   data - totals, flow, last 24 hours, 30 days, 8 weeks
+ *   hist - all 168 hourly totals (7 days)
  *
  * Cloud events:
  *   spring_daily     - each midnight, yesterday's gallons
@@ -34,8 +36,8 @@ const int    NO_FLOW_HOURS      = 6;      // alert if no water this long
 const unsigned long DEBOUNCE_MS = 50;
 const unsigned long SAVE_INTERVAL_MS = 10 * 60 * 1000UL;
 
-const int N_HOURS = 24;
-const int N_DAYS  = 14;
+const int N_HOURS = 168;   // 7 days of hours
+const int N_DAYS  = 30;
 const int N_WEEKS = 8;
 
 // ---------- Saved data ----------
@@ -48,8 +50,20 @@ struct SavedData {
     uint32_t days[N_DAYS];
     uint32_t weeks[N_WEEKS];
 };
-const uint32_t MAGIC = 0x53505232;   // "SPR2"
+const uint32_t MAGIC = 0x53505233;   // "SPR3"
 SavedData d;
+
+// Layout used by the previous firmware, so its history can be carried over
+struct SavedDataV2 {
+    uint32_t magic;
+    double   galPerPulse;
+    uint32_t totalPulses;
+    int32_t  hourId, dayId, weekId;
+    uint32_t hours[24];
+    uint32_t days[14];
+    uint32_t weeks[8];
+};
+const uint32_t MAGIC_V2 = 0x53505232;   // "SPR2"
 
 // ---------- Live ----------
 volatile uint32_t pendingPulses = 0;     // counted by interrupt, moved into buckets in loop()
@@ -117,11 +131,23 @@ void clearHistory() {
 
 void loadData() {
     EEPROM.get(0, d);
-    if (d.magic != MAGIC) {
-        clearHistory();
+    if (d.magic == MAGIC) return;
+
+    SavedDataV2 old;
+    EEPROM.get(0, old);
+    memset(&d, 0, sizeof(d));
+    d.magic = MAGIC;
+    if (old.magic == MAGIC_V2) {              // carry over the old history
+        d.galPerPulse = old.galPerPulse;
+        d.totalPulses = old.totalPulses;
+        d.hourId = old.hourId; d.dayId = old.dayId; d.weekId = old.weekId;
+        memcpy(d.hours, old.hours, sizeof(old.hours));
+        memcpy(d.days,  old.days,  sizeof(old.days));
+        memcpy(d.weeks, old.weeks, sizeof(old.weeks));
+    } else {
         d.galPerPulse = GALLONS_PER_PULSE;
-        saveData();
     }
+    saveData();
 }
 
 // ---------- Roll hours / days / weeks forward ----------
@@ -172,13 +198,15 @@ String dataJson() {
     s += String::format("\"gpp\":%g,\"now\":%ld,\"off\":%ld,\"gpm\":%.1f,\"tot\":%lu,\"ok\":%d,\"lp\":%ld,",
         d.galPerPulse, (long)Time.now(), (long)(Time.local() - Time.now()),
         flowGPM(), (unsigned long)d.totalPulses, Time.isValid() ? 1 : 0, (long)lastPulseUnix);
-    s += "\"h\":" + joinArr(d.hours, N_HOURS) + ",";
+    s += "\"h\":" + joinArr(d.hours, 24) + ",";
     s += "\"d\":" + joinArr(d.days, N_DAYS) + ",";
     s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + "}";
     return s;
 }
 
 // ---------- Cloud functions ----------
+String histJson() { return joinArr(d.hours, N_HOURS); }
+
 int setGPP(String arg) {
     double v = arg.toFloat();
     if (v <= 0) return -1;
@@ -215,6 +243,7 @@ void setup() {
     Time.setDSTOffset(1);
 
     Particle.variable("data", dataJson);
+    Particle.variable("hist", histJson);
     Particle.function("setGPP", setGPP);
     Particle.function("reset", resetAll);
 }

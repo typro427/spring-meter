@@ -64,7 +64,19 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 .foot button{margin:0}
 .sample{background:#fff3cd;color:#5c4400;border-radius:10px;padding:8px 12px;font-size:14px;margin-bottom:12px}
 [hidden]{display:none!important}
-@media(max-width:600px){.hero{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr}.chart{height:150px;gap:2px}.ticks{gap:2px}}
+.chead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:3px}
+.seg button{margin:0;background:transparent;color:var(--ink);min-height:40px;padding:0 14px;border-radius:9px;font-size:15px}
+.seg button.on{background:var(--water);color:#fff}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 4px}
+.stats div{font:700 clamp(22px,5.5vw,30px)/1.1 "Barlow Condensed",sans-serif;white-space:nowrap}
+.stats small{display:block;font:400 13px Barlow,sans-serif;color:var(--mute);white-space:normal}
+.fig{position:relative;height:280px;margin-top:6px;touch-action:pan-y}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fig text{font:12px Barlow,sans-serif;fill:var(--mute)}
+.tip{position:absolute;top:0;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:6px 10px;font-size:14px;white-space:nowrap;transform:translateX(-50%)}
+.tip b{display:block;font-size:16px}
+@media(max-width:600px){.fig{height:230px}.seg button{padding:0 10px}.hero{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr}.chart{height:150px;gap:2px}.ticks{gap:2px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -95,12 +107,21 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
       <div class="tbox" id="nextBox"><div class="s">Next 10 gallons</div><div class="t" id="next">–</div><div class="s" id="nextNote">&nbsp;</div></div>
     </div>
 
-    <div class="card"><h2>By the hour</h2><p class="sum" id="hSum"></p>
-      <div class="chart" id="hChart"></div><div class="ticks" id="hTicks"></div><div class="pick" id="hPick"></div></div>
-    <div class="card"><h2>By the day</h2><p class="sum" id="dSum"></p>
-      <div class="chart" id="dChart"></div><div class="ticks" id="dTicks"></div><div class="pick" id="dPick"></div></div>
-    <div class="card"><h2>By the week</h2><p class="sum" id="wSum"></p>
-      <div class="chart" id="wChart"></div><div class="ticks" id="wTicks"></div><div class="pick" id="wPick"></div></div>
+    <div class="card">
+      <div class="chead">
+        <h2 id="cTitle">Last 24 hours</h2>
+        <div class="seg" id="seg">
+          <button class="on" data-r="24h">24 hours</button><button data-r="7d">7 days</button><button data-r="30d">30 days</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div><span id="sTot">–</span><small>gallons total</small></div>
+        <div><span id="sAvg">–</span><small id="sAvgL">average</small></div>
+        <div><span id="sPeak">–</span><small id="sPeakL">peak</small></div>
+      </div>
+      <div class="fig" id="fig"><svg id="cSvg"></svg><div class="tip" id="tip" hidden></div></div>
+      <p class="note" id="cNote"></p>
+    </div>
 
     <div class="foot">
       <button class="ghost" id="refreshBtn">Refresh now</button>
@@ -174,56 +195,137 @@ const md = s => MONS[D(s).getUTCMonth()] + ' ' + D(s).getUTCDate();
 
 function setStatus(text, cls){ const s = $('status'); s.className = 'status ' + (cls || ''); s.innerHTML = '<b></b>'; s.append(text); }
 
-function drawChart(key, vals, labels, longLabels, every){
-  const max = Math.max(...vals, 1);
-  const n = vals.length;
-  // oldest on the left, current on the right
-  const order = [...Array(n).keys()].reverse();
-  $(key + 'Chart').innerHTML = order.map(i =>
-    `<div class="col${i === 0 ? ' now' : ''}" data-i="${i}" title="${longLabels[i]}: ${fmt(vals[i])} gal">
-       <div class="bar" style="height:${(vals[i] / max * 100).toFixed(1)}%"></div></div>`).join('');
-  $(key + 'Ticks').innerHTML = order.map((i, k) =>
-    `<span>${(n - 1 - k) % every === 0 ? labels[i] : ''}</span>`).join('');
-  $(key + 'Chart').onclick = e => {
-    const c = e.target.closest('.col'); if (!c) return;
-    $(key + 'Chart').querySelectorAll('.sel').forEach(x => x.classList.remove('sel'));
-    c.classList.add('sel');
-    const i = +c.dataset.i;
-    $(key + 'Pick').textContent = longLabels[i] + ': ' + fmt(vals[i]) + ' gallons';
-  };
+let range = '24h', series = null, hoverI = null;
+const short = v => v >= 10000 ? Math.round(v / 1000) + 'k' : v >= 1000 ? (v / 1000).toFixed(1).replace('.0', '') + 'k' : String(Math.round(v));
+const hrL = s => hr(s).replace('a', ' am').replace('p', ' pm');
+
+// Build the points for the chosen range, oldest first. Each point: {t (local secs), v (gallons) or null}
+function buildSeries(x){
+  const g = x.gpp, loc = x.now + x.off;
+  const hourStart = Math.floor(loc / 3600) * 3600, dayStart = Math.floor(loc / 86400) * 86400;
+  const hours = (x.hist || x.h).map(p => p * g), days = x.d.map(p => p * g);
+  let pts, step, unit;
+  if (range === '24h' || (range === '7d' && x.hist)) {
+    const n = range === '24h' ? 24 : 168;
+    pts = Array.from({ length: Math.min(n, hours.length) }, (_, i) => ({ t: hourStart - i * 3600, v: hours[i] }));
+    step = 'hour'; unit = 'gal/hr';
+  } else {
+    const n = range === '7d' ? 7 : 30;
+    pts = Array.from({ length: Math.min(n, days.length) }, (_, i) => ({ t: dayStart - i * 86400, v: days[i] }));
+    step = 'day'; unit = 'gal/day';
+  }
+  pts.reverse();
+  // Blank out the time before the meter was installed (leading zeros)
+  const first = pts.findIndex(p => p.v > 0);
+  let note = '';
+  if (first > 0) { for (let i = 0; i < first; i++) pts[i].v = null;
+    note = 'Readings start ' + (step === 'hour' ? DAYS[D(pts[first].t).getUTCDay()] + ' ' + hrL(pts[first].t) : md(pts[first].t)) + '. '; }
+  if (first === -1) note = 'No water recorded in this period yet. ';
+  const short30 = range === '30d' && days.length < 30 ? 'The board only keeps ' + days.length + ' days until its code is updated. ' : '';
+  return { pts, step, unit, note: note + short30 + 'The last point is the current ' + step + ' so far.' };
+}
+
+function label(p, step, long){
+  if (step === 'hour') return long ? DAYS[D(p.t).getUTCDay()] + ' ' + hrL(p.t) : hr(p.t);
+  return long ? DAYS[D(p.t).getUTCDay()] + ' ' + md(p.t) : md(p.t);
+}
+
+function drawLine(){
+  const svg = $('cSvg'); if (!series) return;
+  const W = svg.clientWidth, H = svg.clientHeight, narrow = W < 520;
+  const { pts, step, unit } = series, n = pts.length;
+  const L = 40, R = 10, T = 12, B = 26, pw = W - L - R, ph = H - T - B;
+  const vals = pts.filter(p => p.v !== null).map(p => p.v);
+  const raw = Math.max(...vals, 10), mag = 10 ** Math.floor(Math.log10(raw));
+  const max = [1, 2, 2.5, 5, 10].map(m => m * mag).find(m => m >= raw);
+  const X = i => L + (n > 1 ? i * pw / (n - 1) : pw / 2), Y = v => T + ph - v / max * ph;
+
+  let out = '';
+  for (let k = 0; k <= 4; k++) {               // grid + y labels
+    const v = max * k / 4, y = Y(v);
+    out += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)"/>`;
+    out += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${short(v)}</text>`;
+  }
+  // x labels
+  const every = step === 'hour' ? (n <= 24 ? (narrow ? 6 : 3) : 24) : (n <= 7 ? 1 : narrow ? 7 : 5);
+  pts.forEach((p, i) => {
+    const hh = D(p.t).getUTCHours();
+    let show;
+    if (step === 'hour' && n > 24) show = hh === 0;                     // 7 days: each midnight
+    else if (step === 'hour') show = hh % every === 0;
+    else show = (n - 1 - i) % every === 0;
+    if (!show) return;
+    const txt = step === 'hour' && n > 24 ? DAYS[D(p.t).getUTCDay()].slice(0, 3) : label(p, step, false);
+    out += `<line x1="${X(i)}" x2="${X(i)}" y1="${T + ph}" y2="${T + ph + 4}" stroke="var(--line)"/>`;
+    out += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle">${txt}</text>`;
+  });
+  // line + area (skip nulls), last segment dashed because it is still filling
+  const idx = pts.map((p, i) => i).filter(i => pts[i].v !== null);
+  if (idx.length) {
+    const solid = idx.filter(i => i < n - 1);
+    const line = solid.map((i, k) => (k ? 'L' : 'M') + X(i).toFixed(1) + ',' + Y(pts[i].v).toFixed(1)).join('');
+    if (solid.length > 1) {
+      out += `<path d="${line}L${X(solid[solid.length - 1]).toFixed(1)},${T + ph}L${X(solid[0]).toFixed(1)},${T + ph}Z" fill="var(--water)" opacity=".12"/>`;
+      out += `<path d="${line}" fill="none" stroke="var(--water)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    const li = n - 1;
+    if (pts[li].v !== null) {
+      if (solid.length) { const a = solid[solid.length - 1];
+        out += `<path d="M${X(a)},${Y(pts[a].v)}L${X(li)},${Y(pts[li].v)}" fill="none" stroke="var(--water)" stroke-width="2.5" stroke-dasharray="4 4"/>`; }
+      out += `<circle cx="${X(li)}" cy="${Y(pts[li].v)}" r="4.5" fill="var(--water)"/>`;
+    }
+  }
+  if (hoverI !== null && pts[hoverI] && pts[hoverI].v !== null) {
+    const i = hoverI;
+    out += `<line x1="${X(i)}" x2="${X(i)}" y1="${T}" y2="${T + ph}" stroke="var(--ink)" stroke-dasharray="2 3" opacity=".5"/>`;
+    out += `<circle cx="${X(i)}" cy="${Y(pts[i].v)}" r="5" fill="var(--card)" stroke="var(--water)" stroke-width="2.5"/>`;
+    const tip = $('tip');
+    tip.hidden = false;
+    tip.innerHTML = '';
+    const b = document.createElement('b'); b.textContent = fmt(pts[i].v) + ' ' + unit.replace('/hr', '').replace('/day', '');
+    tip.append(b, (i === n - 1 ? 'This ' + step + ' so far' : label(pts[i], step, true)));
+    tip.style.left = Math.min(Math.max(X(i), 70), W - 70) + 'px';
+  } else $('tip').hidden = true;
+  svg.innerHTML = out;
+  svg._geo = { L, pw, n };
+}
+
+function pick(e){
+  const g = $('cSvg')._geo; if (!g) return;
+  const r = $('cSvg').getBoundingClientRect(), px = e.clientX - r.left;
+  hoverI = Math.max(0, Math.min(g.n - 1, Math.round((px - g.L) / (g.pw / Math.max(1, g.n - 1)))));
+  drawLine();
+}
+
+function renderChart(){
+  if (!last) return;
+  series = buildSeries(last);
+  const { pts, step, unit } = series;
+  $('cTitle').textContent = { '24h': 'Last 24 hours', '7d': 'Last 7 days', '30d': 'Last 30 days' }[range];
+  const real = pts.filter(p => p.v !== null), full = real.slice(0, -1);
+  const tot = real.reduce((a, p) => a + p.v, 0);
+  $('sTot').textContent = real.length ? fmt(tot) : '–';
+  const avg = full.length ? full.reduce((a, p) => a + p.v, 0) / full.length : null;
+  $('sAvg').textContent = avg === null ? '–' : fmt(avg);
+  $('sAvgL').textContent = 'average ' + unit + (full.length ? '' : ' (needs a full ' + step + ')');
+  const peak = real.reduce((m, p) => (p.v > (m ? m.v : -1) ? p : m), null);
+  $('sPeak').textContent = peak ? fmt(peak.v) : '–';
+  $('sPeakL').textContent = peak ? 'peak ' + unit + ', ' + label(peak, step, true) : 'peak';
+  $('cNote').textContent = series.note;
+  drawLine();
 }
 
 function render(x){
   const g = x.gpp, loc = x.now + x.off;
-  const H = x.h.map(p => p * g), Dy = x.d.map(p => p * g), W = x.w.map(p => p * g);
   const hourStart = Math.floor(loc / 3600) * 3600;
-  const dayStart = Math.floor(loc / 86400) * 86400;
-  const dayId = Math.floor(loc / 86400);
-  const weekStart = (dayId - ((dayId + 3) % 7)) * 86400;   // Monday
-
-  $('hourNow').innerHTML = fmt(H[0]) + '<small>gal</small>';
-  $('hourLbl').textContent = 'since ' + hr(hourStart).replace('a', ' am').replace('p', ' pm');
+  const H0 = x.h[0] * g, Dy0 = x.d[0] * g;
+  $('hourNow').innerHTML = fmt(H0) + '<small>gal</small>';
+  $('hourLbl').textContent = 'since ' + hrL(hourStart);
   $('flow').textContent = x.gpm.toFixed(1);
-  $('today').textContent = fmt(Dy[0]);
-  $('hero').style.setProperty('--lvl', Math.min(100, H[0] / Math.max(...H, 1) * 100) + '%');
-
-  const hL = H.map((_, i) => hr(hourStart - i * 3600));
-  const hLL = H.map((_, i) => (i === 0 ? 'This hour' : DAYS[D(hourStart - i*3600).getUTCDay()] + ' ' + hr(hourStart - i*3600).replace('a',' am').replace('p',' pm')));
-  drawChart('h', H, hL, hLL, 6);
-  const h24 = H.slice(1).reduce((a, b) => a + b, 0);
-  $('hSum').innerHTML = `<strong>${fmt(h24 / 23)}</strong> gal/hour average over the last 23 full hours`;
-
-  const dL = Dy.map((_, i) => DAYS[D(dayStart - i * 86400).getUTCDay()].slice(0, 2));
-  const dLL = Dy.map((_, i) => (i === 0 ? 'Today' : i === 1 ? 'Yesterday' : DAYS[D(dayStart - i*86400).getUTCDay()] + ' ' + md(dayStart - i*86400)));
-  drawChart('d', Dy, dL, dLL, 2);
-  $('dSum').innerHTML = `Yesterday <strong>${fmt(Dy[1])}</strong> gal · 7-day average <strong>${fmt(Dy.slice(1, 8).reduce((a, b) => a + b, 0) / 7)}</strong> gal/day`;
-
-  const wL = W.map((_, i) => md(weekStart - i * 7 * 86400));
-  const wLL = W.map((_, i) => (i === 0 ? 'This week (since Mon ' + md(weekStart) + ')' : 'Week of ' + md(weekStart - i * 7 * 86400)));
-  drawChart('w', W, wL, wLL, 2);
-  $('wSum').innerHTML = `Last week <strong>${fmt(W[1])}</strong> gal · this week so far <strong>${fmt(W[0])}</strong> gal`;
-
+  $('today').textContent = fmt(Dy0);
+  $('hero').style.setProperty('--lvl', Math.min(100, H0 / Math.max(...x.h.map(p => p * g), 1) * 100) + '%');
   $('totalNote').textContent = 'All-time total: ' + fmt(x.tot * g) + ' gal';
+  renderChart();
 }
 
 async function poll(){
@@ -252,6 +354,17 @@ function showDash(){
 }
 
 $('refreshBtn').addEventListener('click', poll);
+$('seg').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  range = b.dataset.r; hoverI = null;
+  $('seg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  renderChart();
+});
+const svgEl = $('cSvg');
+svgEl.addEventListener('pointermove', pick);
+svgEl.addEventListener('pointerdown', pick);
+svgEl.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { hoverI = null; drawLine(); } });
+const chartRO = new ResizeObserver(() => drawLine()); chartRO.observe($('fig'));
 
 showDash();
 }

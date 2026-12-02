@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spring Water Meter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: plain, practical ranch gauge - read at a glance from a truck.
+   IDEA: a stock-tank gauge: the big number is the water level of this hour.
+   PICTURE: hero figure + live flow, then three bar charts (hour/day/week).
+   COLOUR and TYPE: spring-water blue on white, deep blue at night; Barlow Condensed figures.
+   LAYOUT: one column, big numbers first, charts stacked, works at 360px. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#f6f9fc,#08131f);--card:light-dark(#fff,#0f2133);--ink:light-dark(#0c1d2e,#e8f1fa);
+ --mute:light-dark(#5b6b7c,#93a7bb);--water:light-dark(#1769c2,#4fa3f7);--water2:light-dark(#9cc6f0,#24527f);
+ --line:light-dark(#dde6ef,#1d3349);--warn:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:900px;margin:0 auto;padding:clamp(16px,4vw,40px) max(4vw,14px) 48px}
+h1{font:700 clamp(26px,6vw,40px)/1.05 "Barlow Condensed",sans-serif;margin:0;text-wrap:balance}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.status{font-size:14px;color:var(--mute);white-space:nowrap}
+.status b{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--mute);margin-right:6px;vertical-align:1px}
+.status.live b{background:#2e9d5b}.status.err{color:var(--warn)}.status.err b{background:var(--warn)}
+.hero{background:var(--water);color:#fff;border-radius:18px;padding:clamp(18px,4vw,30px);display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--lvl,30%);background:rgba(255,255,255,.12);transition:height 1s}
+.hero>*{position:relative;z-index:1}
+.lbl{font-size:15px;opacity:.85}
+.big{font:700 clamp(56px,15vw,96px)/1 "Barlow Condensed",sans-serif;white-space:nowrap}
+.big small{font-size:.35em;font-weight:600;margin-left:6px}
+.side{display:grid;gap:12px;align-content:center}
+.side div{font:700 clamp(28px,7vw,40px)/1.05 "Barlow Condensed",sans-serif;white-space:nowrap}
+.side small{font:500 14px Barlow,sans-serif;opacity:.85;margin-left:4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px clamp(14px,3vw,24px);margin-top:16px}
+.card h2{font:700 22px/1.1 "Barlow Condensed",sans-serif;margin:0}
+.sum{color:var(--mute);font-size:15px;margin:2px 0 12px}
+.sum strong{color:var(--ink)}
+.chart{display:flex;align-items:flex-end;gap:3px;height:180px;border-bottom:1px solid var(--line)}
+.col{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer;border-radius:4px 4px 0 0}
+.bar{background:var(--water2);border-radius:4px 4px 0 0;min-height:2px;transition:height .6s}
+.col.now .bar{background:var(--water)}
+.col.sel .bar{outline:2px solid var(--ink);outline-offset:1px}
+.ticks{display:flex;gap:3px;font-size:13px;color:var(--mute);margin-top:6px}
+.ticks span{flex:1;text-align:center;white-space:nowrap;overflow:visible}
+.pick{min-height:22px;font-size:15px;margin-top:8px}
+.setup{max-width:480px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input{width:100%;font:16px Barlow,sans-serif;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input:focus,button:focus-visible{outline:3px solid var(--water);outline-offset:1px}
+button{font:600 16px Barlow,sans-serif;min-height:44px;padding:0 18px;border-radius:10px;border:0;background:var(--water);color:#fff;cursor:pointer;margin-top:16px}
+button.ghost{background:transparent;color:var(--water);border:1px solid var(--line)}
+.note{font-size:14px;color:var(--mute)}
+.foot{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.foot button{margin:0}
+.sample{background:#fff3cd;color:#5c4400;border-radius:10px;padding:8px 12px;font-size:14px;margin-bottom:12px}
+[hidden]{display:none!important}
+@media(max-width:600px){.hero{grid-template-columns:1fr}.side{grid-template-columns:1fr 1fr}.chart{height:150px;gap:2px}.ticks{gap:2px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>Spring water meter</h1>
+    <div class="status" id="status"><b></b>Not connected</div>
+  </div>
+
+  <section id="setupView" class="card setup" hidden>
+    <h2>Connect your Boron</h2>
+    <p class="note">Enter these once. They're saved only in this browser on this device, not on the website.</p>
+    <form id="setupForm">
+      <label for="devId">Device ID</label>
+      <input id="devId" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. e00fce68...">
+      <label for="tok">Particle access token</label>
+      <input id="tok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="submit">Connect</button>
+      <button type="button" class="ghost" id="demoBtn">Preview with sample data</button>
+    </form>
+    <p class="note">Device ID: console.particle.io → Devices → your Boron.<br>Token: build.particle.io → Settings (gear icon) → Access Token.</p>
+  </section>
+
+  <section id="dashView" hidden>
+    <div class="sample" id="sampleNote" hidden>Showing sample data. Connect your Boron to see real numbers.</div>
+    <div class="hero" id="hero">
+      <div>
+        <div class="lbl">This hour so far</div>
+        <div class="big" id="hourNow">–<small>gal</small></div>
+        <div class="lbl" id="hourLbl"></div>
+      </div>
+      <div class="side">
+        <div><span id="flow">–</span><small>gal/min now</small></div>
+        <div><span id="today">–</span><small>gal today</small></div>
+      </div>
+    </div>
+
+    <div class="card"><h2>By the hour</h2><p class="sum" id="hSum"></p>
+      <div class="chart" id="hChart"></div><div class="ticks" id="hTicks"></div><div class="pick" id="hPick"></div></div>
+    <div class="card"><h2>By the day</h2><p class="sum" id="dSum"></p>
+      <div class="chart" id="dChart"></div><div class="ticks" id="dTicks"></div><div class="pick" id="dPick"></div></div>
+    <div class="card"><h2>By the week</h2><p class="sum" id="wSum"></p>
+      <div class="chart" id="wChart"></div><div class="ticks" id="wTicks"></div><div class="pick" id="wPick"></div></div>
+
+    <div class="foot">
+      <button class="ghost" id="refreshBtn">Refresh now</button>
+      <button class="ghost" id="changeBtn">Change device</button>
+      <span class="note" id="totalNote"></span>
+    </div>
+  </section>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const KEY = 'springMeter';
+const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+let cfg = null, timer = null, last = null, lastOk = 0, demo = false;
+
+function load(){ try{ return JSON.parse(localStorage.getItem(KEY)) }catch(e){ return null } }
+function save(c){ try{ localStorage.setItem(KEY, JSON.stringify(c)) }catch(e){} }
+function forget(){ try{ localStorage.removeItem(KEY) }catch(e){} }
+
+const fmt = n => Math.round(n).toLocaleString();
+// local-seconds -> Date read with UTC getters (avoids the phone's own timezone)
+const D = s => new Date(s * 1000);
+const hr = s => { const h = D(s).getUTCHours(); return (h % 12 || 12) + (h < 12 ? 'a' : 'p'); };
+const md = s => MONS[D(s).getUTCMonth()] + ' ' + D(s).getUTCDate();
+
+function setStatus(text, cls){ const s = $('status'); s.className = 'status ' + (cls || ''); s.innerHTML = '<b></b>'; s.append(text); }
+
+function drawChart(key, vals, labels, longLabels, every){
+  const max = Math.max(...vals, 1);
+  const n = vals.length;
+  // oldest on the left, current on the right
+  const order = [...Array(n).keys()].reverse();
+  $(key + 'Chart').innerHTML = order.map(i =>
+    `<div class="col${i === 0 ? ' now' : ''}" data-i="${i}" title="${longLabels[i]}: ${fmt(vals[i])} gal">
+       <div class="bar" style="height:${(vals[i] / max * 100).toFixed(1)}%"></div></div>`).join('');
+  $(key + 'Ticks').innerHTML = order.map((i, k) =>
+    `<span>${(n - 1 - k) % every === 0 ? labels[i] : ''}</span>`).join('');
+  $(key + 'Chart').onclick = e => {
+    const c = e.target.closest('.col'); if (!c) return;
+    $(key + 'Chart').querySelectorAll('.sel').forEach(x => x.classList.remove('sel'));
+    c.classList.add('sel');
+    const i = +c.dataset.i;
+    $(key + 'Pick').textContent = longLabels[i] + ': ' + fmt(vals[i]) + ' gallons';
+  };
+}
+
+function render(x){
+  const g = x.gpp, loc = x.now + x.off;
+  const H = x.h.map(p => p * g), Dy = x.d.map(p => p * g), W = x.w.map(p => p * g);
+  const hourStart = Math.floor(loc / 3600) * 3600;
+  const dayStart = Math.floor(loc / 86400) * 86400;
+  const dayId = Math.floor(loc / 86400);
+  const weekStart = (dayId - ((dayId + 3) % 7)) * 86400;   // Monday
+
+  $('hourNow').innerHTML = fmt(H[0]) + '<small>gal</small>';
+  $('hourLbl').textContent = 'since ' + hr(hourStart).replace('a', ' am').replace('p', ' pm');
+  $('flow').textContent = x.gpm.toFixed(1);
+  $('today').textContent = fmt(Dy[0]);
+  $('hero').style.setProperty('--lvl', Math.min(100, H[0] / Math.max(...H, 1) * 100) + '%');
+
+  const hL = H.map((_, i) => hr(hourStart - i * 3600));
+  const hLL = H.map((_, i) => (i === 0 ? 'This hour' : DAYS[D(hourStart - i*3600).getUTCDay()] + ' ' + hr(hourStart - i*3600).replace('a',' am').replace('p',' pm')));
+  drawChart('h', H, hL, hLL, 6);
+  const h24 = H.slice(1).reduce((a, b) => a + b, 0);
+  $('hSum').innerHTML = `<strong>${fmt(h24 / 23)}</strong> gal/hour average over the last 23 full hours`;
+
+  const dL = Dy.map((_, i) => DAYS[D(dayStart - i * 86400).getUTCDay()].slice(0, 2));
+  const dLL = Dy.map((_, i) => (i === 0 ? 'Today' : i === 1 ? 'Yesterday' : DAYS[D(dayStart - i*86400).getUTCDay()] + ' ' + md(dayStart - i*86400)));
+  drawChart('d', Dy, dL, dLL, 2);
+  $('dSum').innerHTML = `Yesterday <strong>${fmt(Dy[1])}</strong> gal · 7-day average <strong>${fmt(Dy.slice(1, 8).reduce((a, b) => a + b, 0) / 7)}</strong> gal/day`;
+
+  const wL = W.map((_, i) => md(weekStart - i * 7 * 86400));
+  const wLL = W.map((_, i) => (i === 0 ? 'This week (since Mon ' + md(weekStart) + ')' : 'Week of ' + md(weekStart - i * 7 * 86400)));
+  drawChart('w', W, wL, wLL, 2);
+  $('wSum').innerHTML = `Last week <strong>${fmt(W[1])}</strong> gal · this week so far <strong>${fmt(W[0])}</strong> gal`;
+
+  $('totalNote').textContent = 'All-time total: ' + fmt(x.tot * g) + ' gal';
+}
+
+async function poll(){
+  if (demo) return;
+  try {
+    const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(cfg.id)}/data`,
+      { headers: { Authorization: 'Bearer ' + cfg.token } });
+    if (r.status === 401) throw new Error('Token not accepted. Tap "Change device" to re-enter it.');
+    if (r.status === 404) throw new Error('Device or "data" variable not found. Is the new firmware flashed?');
+    if (!r.ok) throw new Error('Boron is offline or not responding');
+    const j = await r.json();
+    last = JSON.parse(j.result);
+    if (!last.ok) { setStatus('Boron is waiting for the clock to sync', ''); }
+    render(last); lastOk = Date.now();
+    setStatus('Live · updated just now', 'live');
+  } catch (e) {
+    setStatus(e.message + (lastOk ? ' · showing last reading' : ''), 'err');
+  }
+}
+
+function tick(){ if (lastOk && !demo && !$('status').classList.contains('err')) {
+  const s = Math.round((Date.now() - lastOk) / 1000);
+  setStatus('Live · updated ' + (s < 5 ? 'just now' : s + 's ago'), 'live'); } }
+
+function showDash(){
+  $('setupView').hidden = true; $('dashView').hidden = false;
+  $('sampleNote').hidden = !demo;
+  clearInterval(timer);
+  if (!demo) { setStatus('Connecting…'); poll(); timer = setInterval(poll, 30000); setInterval(tick, 5000); }
+}
+function showSetup(){
+  demo = false; clearInterval(timer);
+  $('dashView').hidden = true; $('setupView').hidden = false;
+  if (cfg) { $('devId').value = cfg.id; }
+  setStatus('Not connected');
+}
+
+function sample(){
+  const now = Math.floor(Date.now() / 1000), off = -new Date().getTimezoneOffset() * 60;
+  const loc = now + off, hNow = Math.floor((loc % 86400) / 3600);
+  const h = Array.from({length:24}, (_, i) => i === 0 ? Math.round(((loc % 3600) / 3600) * 24) : 20 + Math.round(6 * Math.sin((hNow - i) / 3.8) + (i % 5)));
+  const d = Array.from({length:14}, (_, i) => i === 0 ? h.slice(0, hNow + 1).reduce((a,b)=>a+b,0) : 520 + Math.round(50 * Math.sin(i / 2) - i * 4));
+  const w = Array.from({length:8}, (_, i) => i === 0 ? d.slice(0, 3).reduce((a,b)=>a+b,0) : 3700 + Math.round(180 * Math.cos(i)));
+  return { gpp: 10, now, off, gpm: 3.6, tot: 98765, ok: 1, h, d, w };
+}
+
+$('setupForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const id = $('devId').value.trim(), token = $('tok').value.trim();
+  if (!id || !token) { setStatus('Enter both the device ID and token', 'err'); return; }
+  cfg = { id, token }; save(cfg); demo = false; showDash();
+});
+$('demoBtn').addEventListener('click', () => { demo = true; showDash(); render(sample()); setStatus('Sample data', ''); });
+$('refreshBtn').addEventListener('click', () => demo ? render(sample()) : poll());
+$('changeBtn').addEventListener('click', () => { if (!demo) { forget(); } showSetup(); });
+
+cfg = load();
+if (cfg && cfg.id && cfg.token) showDash(); else showSetup();
+}
+</script>
+</body>
+</html>

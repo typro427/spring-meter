@@ -36,6 +36,7 @@ h1{font:700 clamp(26px,6vw,40px)/1.05 "Barlow Condensed",sans-serif;margin:0;tex
 .side small{font:500 14px Barlow,sans-serif;opacity:.85;margin-left:4px}
 .leak{background:var(--warn);color:#fff;border-radius:16px;padding:14px 18px;margin-bottom:16px;font-size:16px}
 .leak strong{display:block;font:700 clamp(22px,5.5vw,30px)/1.1 "Barlow Condensed",sans-serif;margin-bottom:2px}
+.leak.high{background:#a35a00}
 .timer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:16px}
 .tbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px}
 .tbox .t{font:700 clamp(30px,8vw,44px)/1.05 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -123,6 +124,16 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
       <div class="tbox" id="nextBox"><div class="s">Next 10 gallons</div><div class="t" id="next">–</div><div class="s" id="nextNote">&nbsp;</div></div>
     </div>
 
+    <div class="card" id="leakCard">
+      <h2>Leak check</h2>
+      <div class="stats">
+        <div><span id="nLow">–</span><small id="nLowL">last night's lowest hour, gal/min</small></div>
+        <div><span id="nThr">–</span><small>leak alert at or above, gal/min</small></div>
+        <div><span id="pace">–</span><small id="paceL">today's pace vs 7-day average</small></div>
+      </div>
+      <p class="note" id="leakNote"></p>
+    </div>
+
     <div class="card">
       <div class="chead">
         <h2 id="cTitle">Last 24 hours</h2>
@@ -166,20 +177,69 @@ function sinceLast(){
   return null;
 }
 
-// Leak watch: water running in every hour for LEAK_HOURS+ hours in a row, and still running now
-const LEAK_HOURS = 1;
+// Leak check for a shared well: homes are mostly asleep 1-5 am, so flow should drop near zero.
+// If even the quietest hour last night ran at or above the meter's limit, water is going somewhere.
+const NIGHT_FROM = 1, NIGHT_TO = 5, DEFAULT_NIGHT_GPM = 2;
+const meterById = id => sites && sites.systems.flatMap(s => s.meters).find(m => m.id === id);
+
+function leakInfo(x, m){
+  const thr = (m && m.nightLeakGpm) || DEFAULT_NIGHT_GPM;
+  const g = x.gpp, loc = x.now + x.off, hourStart = Math.floor(loc / 3600) * 3600;
+  const hours = x.hist || x.h;
+  let first = -1;                                     // oldest hour with any water = when readings began
+  for (let i = hours.length - 1; i >= 0; i--) if (hours[i] > 0) { first = i; break; }
+  const today = Math.floor(loc / 86400), nowHr = D(loc).getUTCHours();
+  let night = null;
+  for (let i = 1; i <= first; i++) {                  // completed hours only
+    const t = hourStart - i * 3600, hh = D(t).getUTCHours(), day = Math.floor(t / 86400);
+    if (hh < NIGHT_FROM || hh >= NIGHT_TO) continue;
+    if (day === today && nowHr < NIGHT_TO) continue;  // tonight isn't finished yet
+    if (!night) night = { day, vals: [] };
+    if (day !== night.day) break;
+    night.vals.push({ t, gal: hours[i] * g });
+  }
+  let low = null;
+  if (night && night.vals.length === NIGHT_TO - NIGHT_FROM) {
+    low = night.vals.reduce((a, b) => (b.gal < a.gal ? b : a));
+    low = { ...low, gpm: low.gal / 60 };
+  }
+  // Today's pace vs the average of recent full days
+  const days = x.d.map(p => p * g);
+  let lastD = -1; for (let i = days.length - 1; i >= 1; i--) if (days[i] > 0) { lastD = i; break; }
+  const full = lastD > 1 ? days.slice(1, Math.min(8, lastD)) : [];   // skip the partial first day
+  const frac = (loc % 86400) / 86400;
+  let pace = null;
+  if (full.length >= 3 && frac >= 0.25) {
+    const avg = full.reduce((a, b) => a + b, 0) / full.length;
+    pace = { ratio: avg ? days[0] / frac / avg : 0, avg, today: days[0] / frac };
+  }
+  return { thr, low, leak: !!low && low.gpm >= thr, high: !!pace && pace.ratio >= 2, pace, fullDays: full.length };
+}
+
 function checkLeak(x){
-  const s = sinceLast();
-  const running = s !== null && s < 10 * 60;           // a pulse in the last 10 minutes
-  let n = 0, gal = 0;
-  while (n < x.h.length && x.h[n] > 0) { gal += x.h[n] * x.gpp; n++; }
-  const show = running && n >= LEAK_HOURS + 1;          // current hour plus LEAK_HOURS full hours
-  $('leak').hidden = !show;
-  if (!show) return;
-  const hrs = n - 1 + ((x.now + x.off) % 3600) / 3600;  // full hours plus the part of this one
-  $('leakHead').textContent = 'Water has run nonstop for about ' + (hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)) + ' hours';
-  $('leakText').textContent = 'About ' + fmt(gal) + ' gallons' + (n >= x.h.length ? ' or more' : '') + ' in that time, now ' +
-    x.gpm.toFixed(1) + ' gal/min (' + fmt(x.gpm * 60 * 24) + ' gal/day at this rate). If the tanks should be full, check for a leak.';
+  const L = leakInfo(x, meter);
+  $('nThr').textContent = L.thr.toFixed(1);
+  if (L.low) {
+    $('nLow').textContent = L.low.gpm.toFixed(1);
+    $('nLowL').textContent = "last night's lowest hour (" + hrL(L.low.t) + "), gal/min";
+  } else { $('nLow').textContent = '–'; $('nLowL').textContent = "last night's lowest hour, gal/min"; }
+  if (L.pace) { $('pace').textContent = Math.round(L.pace.ratio * 100) + '%'; $('paceL').textContent = "today's pace vs " + L.fullDays + '-day average (' + fmt(L.pace.avg) + ' gal/day)'; }
+  else { $('pace').textContent = '–'; $('paceL').textContent = "today's pace vs 7-day average"; }
+  $('leakNote').textContent = (L.low ? '' : 'The first overnight reading appears after 5 am, once a full night (1–5 am) has been recorded. ') +
+    (L.pace ? '' : 'The daily comparison starts after 3 full days of readings. ') +
+    'Flow between 1 and 5 am should be close to zero when everyone is asleep; a high overnight low usually means a leak.';
+  const box = $('leak');
+  box.classList.toggle('high', !L.leak && L.high);
+  box.hidden = !(L.leak || L.high);
+  if (L.leak) {
+    $('leakHead').textContent = 'Possible leak: flow never dropped below ' + L.low.gpm.toFixed(1) + ' gal/min last night';
+    $('leakText').textContent = 'Even the quietest hour (' + hrL(L.low.t) + ') used ' + fmt(L.low.gal) + ' gallons, about ' +
+      fmt(L.low.gpm * 1440) + ' gal/day that nobody should be using. Alert level is ' + L.thr.toFixed(1) + ' gal/min.';
+  } else if (L.high) {
+    $('leakHead').textContent = 'Unusually high use today: ' + Math.round(L.pace.ratio * 100) + '% of normal';
+    $('leakText').textContent = 'On pace for about ' + fmt(L.pace.today) + ' gallons today vs a ' + L.fullDays + '-day average of ' +
+      fmt(L.pace.avg) + '. Could be heavy use or a new leak; check tonight’s overnight low.';
+  }
 }
 
 function updateTimers(){
@@ -374,11 +434,7 @@ function tick(){ if (lastOk && !$('status').classList.contains('err')) {
   const s = Math.round((Date.now() - lastOk) / 1000);
   setStatus('Live · updated ' + (s < 5 ? 'just now' : s + 's ago'), 'live'); } }
 
-function isLeaking(x){
-  if (!x || !x.lp) return false;
-  let n = 0; while (n < x.h.length && x.h[n] > 0) n++;
-  return (x.now - x.lp) < 600 && n >= LEAK_HOURS + 1;
-}
+function isLeaking(x, id){ return !!x && leakInfo(x, meterById(id)).leak; }
 
 function drawTabs(){
   $('tabs').innerHTML = '';
@@ -386,7 +442,7 @@ function drawTabs(){
     const a = document.createElement('a');
     a.href = '#' + sy.slug; a.textContent = sy.name;
     if (sy === sys) a.className = 'on';
-    if (sy.meters.some(m => isLeaking(chipData.get(m.id)))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Possible leak'; a.append(d); }
+    if (sy.meters.some(m => isLeaking(chipData.get(m.id), m.id))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Possible leak'; a.append(d); }
     $('tabs').append(a);
   });
 }
@@ -401,7 +457,7 @@ function drawChips(){
     const x = chipData.get(m.id), b = document.createElement('button');
     b.className = 'mchip' + (m === meter ? ' on' : '');
     const n = document.createElement('div'); n.className = 'n'; n.textContent = m.name;
-    if (isLeaking(x)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Possible leak'; n.append(d); }
+    if (isLeaking(x, m.id)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Possible leak'; n.append(d); }
     const v = document.createElement('div'); v.className = 'v';
     v.textContent = x ? x.gpm.toFixed(1) + ' gal/min · ' + fmt(x.d[0] * x.gpp) + ' gal today' : 'loading…';
     b.append(n, v);

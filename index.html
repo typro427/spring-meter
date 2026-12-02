@@ -215,14 +215,18 @@ function buildSeries(x){
     step = 'day'; unit = 'gal/day';
   }
   pts.reverse();
+  // The newest point is still filling: plot it at its current pace (pv) so the line doesn't dip
+  const span = step === 'hour' ? 3600 : 86400, frac = Math.max(0.1, (loc - pts[pts.length - 1].t) / span);
+  pts.forEach(p => p.pv = p.v);
+  pts[pts.length - 1].pv = pts[pts.length - 1].v / frac;
   // Blank out the time before the meter was installed (leading zeros)
   const first = pts.findIndex(p => p.v > 0);
   let note = '';
-  if (first > 0) { for (let i = 0; i < first; i++) pts[i].v = null;
+  if (first > 0) { for (let i = 0; i < first; i++) pts[i].v = pts[i].pv = null;
     note = 'Readings start ' + (step === 'hour' ? DAYS[D(pts[first].t).getUTCDay()] + ' ' + hrL(pts[first].t) : md(pts[first].t)) + '. '; }
   if (first === -1) note = 'No water recorded in this period yet. ';
   const short30 = range === '30d' && days.length < 30 ? 'The board only keeps ' + days.length + ' days until its code is updated. ' : '';
-  return { pts, step, unit, note: note + short30 + 'The last point is the current ' + step + ' so far.' };
+  return { pts, step, unit, note: note + short30 + 'The dashed end shows the current ' + step + ' at its pace so far.' };
 }
 
 function label(p, step, long){
@@ -235,7 +239,7 @@ function drawLine(){
   const W = svg.clientWidth, H = svg.clientHeight, narrow = W < 520;
   const { pts, step, unit } = series, n = pts.length;
   const L = 40, R = 10, T = 12, B = 26, pw = W - L - R, ph = H - T - B;
-  const vals = pts.filter(p => p.v !== null).map(p => p.v);
+  const vals = pts.filter(p => p.pv !== null).map(p => p.pv);
   const raw = Math.max(...vals, 10), mag = 10 ** Math.floor(Math.log10(raw));
   const max = [1, 2, 2.5, 5, 10].map(m => m * mag).find(m => m >= raw);
   const X = i => L + (n > 1 ? i * pw / (n - 1) : pw / 2), Y = v => T + ph - v / max * ph;
@@ -263,7 +267,7 @@ function drawLine(){
   const idx = pts.map((p, i) => i).filter(i => pts[i].v !== null);
   if (idx.length) {
     const solid = idx.filter(i => i < n - 1);
-    const line = solid.map((i, k) => (k ? 'L' : 'M') + X(i).toFixed(1) + ',' + Y(pts[i].v).toFixed(1)).join('');
+    const line = solid.map((i, k) => (k ? 'L' : 'M') + X(i).toFixed(1) + ',' + Y(pts[i].pv).toFixed(1)).join('');
     if (solid.length > 1) {
       out += `<path d="${line}L${X(solid[solid.length - 1]).toFixed(1)},${T + ph}L${X(solid[0]).toFixed(1)},${T + ph}Z" fill="var(--water)" opacity=".12"/>`;
       out += `<path d="${line}" fill="none" stroke="var(--water)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
@@ -271,19 +275,19 @@ function drawLine(){
     const li = n - 1;
     if (pts[li].v !== null) {
       if (solid.length) { const a = solid[solid.length - 1];
-        out += `<path d="M${X(a)},${Y(pts[a].v)}L${X(li)},${Y(pts[li].v)}" fill="none" stroke="var(--water)" stroke-width="2.5" stroke-dasharray="4 4"/>`; }
-      out += `<circle cx="${X(li)}" cy="${Y(pts[li].v)}" r="4.5" fill="var(--water)"/>`;
+        out += `<path d="M${X(a)},${Y(pts[a].pv)}L${X(li)},${Y(pts[li].pv)}" fill="none" stroke="var(--water)" stroke-width="2.5" stroke-dasharray="4 4"/>`; }
+      out += `<circle cx="${X(li)}" cy="${Y(pts[li].pv)}" r="4.5" fill="var(--water)"/>`;
     }
   }
   if (hoverI !== null && pts[hoverI] && pts[hoverI].v !== null) {
     const i = hoverI;
     out += `<line x1="${X(i)}" x2="${X(i)}" y1="${T}" y2="${T + ph}" stroke="var(--ink)" stroke-dasharray="2 3" opacity=".5"/>`;
-    out += `<circle cx="${X(i)}" cy="${Y(pts[i].v)}" r="5" fill="var(--card)" stroke="var(--water)" stroke-width="2.5"/>`;
+    out += `<circle cx="${X(i)}" cy="${Y(pts[i].pv)}" r="5" fill="var(--card)" stroke="var(--water)" stroke-width="2.5"/>`;
     const tip = $('tip');
     tip.hidden = false;
     tip.innerHTML = '';
     const b = document.createElement('b'); b.textContent = fmt(pts[i].v) + ' ' + unit.replace('/hr', '').replace('/day', '');
-    tip.append(b, (i === n - 1 ? 'This ' + step + ' so far' : label(pts[i], step, true)));
+    tip.append(b, (i === n - 1 ? 'so far this ' + step + ' (pace ' + fmt(pts[i].pv) + ')' : label(pts[i], step, true)));
     tip.style.left = Math.min(Math.max(X(i), 70), W - 70) + 'px';
   } else $('tip').hidden = true;
   svg.innerHTML = out;

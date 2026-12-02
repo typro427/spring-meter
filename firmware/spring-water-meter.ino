@@ -59,6 +59,7 @@ volatile unsigned long pulseIntervalMs = 0;
 bool dirty = false;
 unsigned long lastSaveMs = 0;
 time_t lastFlowTime = 0;
+time_t lastPulseUnix = 0;     // clock time of the most recent pulse (0 = none since boot)
 bool noFlowAlerted = false;
 
 // ---------- Interrupt ----------
@@ -168,9 +169,9 @@ String joinArr(const uint32_t *arr, int len) {
 
 String dataJson() {
     String s = "{";
-    s += String::format("\"gpp\":%g,\"now\":%ld,\"off\":%ld,\"gpm\":%.1f,\"tot\":%lu,\"ok\":%d,",
+    s += String::format("\"gpp\":%g,\"now\":%ld,\"off\":%ld,\"gpm\":%.1f,\"tot\":%lu,\"ok\":%d,\"lp\":%ld,",
         d.galPerPulse, (long)Time.now(), (long)(Time.local() - Time.now()),
-        flowGPM(), (unsigned long)d.totalPulses, Time.isValid() ? 1 : 0);
+        flowGPM(), (unsigned long)d.totalPulses, Time.isValid() ? 1 : 0, (long)lastPulseUnix);
     s += "\"h\":" + joinArr(d.hours, N_HOURS) + ",";
     s += "\"d\":" + joinArr(d.days, N_DAYS) + ",";
     s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + "}";
@@ -236,6 +237,7 @@ void loop() {
         dirty = true;
 
         lastFlowTime = Time.now();
+        lastPulseUnix = Time.now();
         if (noFlowAlerted) {
             Particle.publish("spring_flow_ok", "{}");
             noFlowAlerted = false;

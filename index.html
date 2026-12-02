@@ -136,7 +136,8 @@ function updateTimers(){
   }
   const gpm = last ? last.gpm : 0, per = last ? last.gpp : 10;
   if (!gpm || s === null) {
-    $('next').textContent = '–'; $('nextNote').textContent = 'no flow right now'; $('nextBox').classList.remove('late');
+    $('next').textContent = '–'; $('nextBox').classList.remove('late');
+    $('nextNote').textContent = !gpm ? 'no flow right now' : 'starts after the next pulse';
     return;
   }
   const due = per / gpm * 60 - s;

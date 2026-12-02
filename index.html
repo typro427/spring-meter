@@ -34,6 +34,8 @@ h1{font:700 clamp(26px,6vw,40px)/1.05 "Barlow Condensed",sans-serif;margin:0;tex
 .side{display:grid;gap:12px;align-content:center}
 .side div{font:700 clamp(28px,7vw,40px)/1.05 "Barlow Condensed",sans-serif;white-space:nowrap}
 .side small{font:500 14px Barlow,sans-serif;opacity:.85;margin-left:4px}
+.leak{background:var(--warn);color:#fff;border-radius:16px;padding:14px 18px;margin-bottom:16px;font-size:16px}
+.leak strong{display:block;font:700 clamp(22px,5.5vw,30px)/1.1 "Barlow Condensed",sans-serif;margin-bottom:2px}
 .timer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:16px}
 .tbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px}
 .tbox .t{font:700 clamp(30px,8vw,44px)/1.05 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -75,6 +77,7 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 
 
   <section id="dashView" hidden>
+    <div class="leak" id="leak" hidden><strong id="leakHead"></strong><span id="leakText"></span></div>
     <div class="hero" id="hero">
       <div>
         <div class="lbl">This hour so far</div>
@@ -122,6 +125,22 @@ function sinceLast(){
   if (last.lp) return (last.now - last.lp) + drift;
   if (seenTotAt) return (Date.now() - seenTotAt) / 1000;     // older firmware: time since this page saw the count change
   return null;
+}
+
+// Leak watch: water running in every hour for LEAK_HOURS+ hours in a row, and still running now
+const LEAK_HOURS = 2;
+function checkLeak(x){
+  const s = sinceLast();
+  const running = s !== null && s < 10 * 60;           // a pulse in the last 10 minutes
+  let n = 0, gal = 0;
+  while (n < x.h.length && x.h[n] > 0) { gal += x.h[n] * x.gpp; n++; }
+  const show = running && n >= LEAK_HOURS + 1;          // current hour plus LEAK_HOURS full hours
+  $('leak').hidden = !show;
+  if (!show) return;
+  const hrs = n - 1 + ((x.now + x.off) % 3600) / 3600;  // full hours plus the part of this one
+  $('leakHead').textContent = 'Water has run nonstop for about ' + (hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)) + ' hours';
+  $('leakText').textContent = 'About ' + fmt(gal) + ' gallons' + (n >= x.h.length ? ' or more' : '') + ' in that time, now ' +
+    x.gpm.toFixed(1) + ' gal/min (' + fmt(x.gpm * 60 * 24) + ' gal/day at this rate). If the tanks should be full, check for a leak.';
 }
 
 function updateTimers(){
@@ -215,7 +234,7 @@ async function poll(){
     if (seenTot !== null && j.tot !== seenTot) seenTotAt = Date.now();
     seenTot = j.tot;
     last = j;
-    lastOk = Date.now(); render(last); updateTimers();
+    lastOk = Date.now(); render(last); updateTimers(); checkLeak(last);
     setStatus(last.ok ? 'Live · updated just now' : 'Boron is waiting for its clock to sync', 'live');
   } catch (e) {
     setStatus(e.message + (lastOk ? ' · showing last reading' : ''), 'err');

@@ -18,8 +18,10 @@
  *   NCD 1-ch 4-20 mA ADS1115 (0x48)          line pressure transmitter (raw counts sent;
  *                                             the dashboard converts to psi)
  *   NCD 1-ch signal relay    (0x20, MCP23008) valve control
+ *   Adafruit INA260          (0x40)          5 V supply voltage/current -> power-outage alert
  *
  * Cloud events:
+ *   power_out / power_ok - 5 V supply lost / restored (needs the INA260)
  *   spring_daily     - each midnight, yesterday's gallons
  *   spring_no_flow   - no water for NO_FLOW_HOURS
  *   spring_flow_ok   - water flowing again after a no-flow alert
@@ -33,7 +35,7 @@
 #include "Particle.h"
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(2);
+PRODUCT_VERSION(3);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -317,6 +319,27 @@ int valveFn(String arg) {
     return relayOn ? 1 : 0;
 }
 
+// --- Adafruit INA260 on the 5 V supply line (power-outage detection) ---
+const uint8_t INA_ADDR = 0x40;
+bool inaFound = false;
+double supplyV = NAN, supplyA = NAN;
+bool powerOutAlerted = false;
+
+void inaRead() {
+    uint8_t b[2];
+    if (!inaFound) { supplyV = supplyA = NAN; return; }
+    if (i2cRead(INA_ADDR, 0x02, b, 2)) supplyV = ((uint16_t)((b[0] << 8) | b[1])) * 0.00125;   // 1.25 mV per bit
+    else supplyV = NAN;
+    if (i2cRead(INA_ADDR, 0x01, b, 2)) supplyA = ((int16_t)((b[0] << 8) | b[1])) * 0.00125;    // 1.25 mA per bit
+    else supplyA = NAN;
+    // Publish once when the supply drops out, once when it returns
+    if (supplyV == supplyV) {
+        bool out = supplyV < 4.0;
+        if (out && !powerOutAlerted) { Particle.publish("power_out", String::format("{\"v\":%.2f}", supplyV)); powerOutAlerted = true; }
+        if (!out && powerOutAlerted) { Particle.publish("power_ok", String::format("{\"v\":%.2f}", supplyV)); powerOutAlerted = false; }
+    }
+}
+
 unsigned long lastSensorMs = 0;
 
 void sensorsBegin() {
@@ -324,6 +347,7 @@ void sensorsBegin() {
     bmeBegin();
     adsFound = i2cPresent(ADS_ADDR);
     relayFound = i2cPresent(RELAY_ADDR);
+    inaFound = i2cPresent(INA_ADDR);
     if (relayFound) { i2cWrite8(RELAY_ADDR, 0x00, 0x00); relaySet(false); }   // all outputs, valve off at startup
 }
 
@@ -332,6 +356,7 @@ void sensorsLoop() {
     lastSensorMs = millis();
     bmeRead();
     adsRead();
+    inaRead();
 }
 
 String num(double v, int decimals) {
@@ -349,7 +374,10 @@ String dataJson() {
     s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + ",";
     s += "\"tf\":" + num(envTempF, 1) + ",\"rh\":" + num(envHum, 0) + ",\"hpa\":" + num(envHpa, 1) + ",";
     s += "\"pr\":" + (loopRaw < 0 ? String("null") : String((long)loopRaw)) + ",";
-    s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + "}";
+    s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + ",";
+    s += "\"sv\":" + num(supplyV, 2) + ",\"sa\":" + num(supplyA, 2) + ",";
+    float bat = System.batteryCharge();
+    s += "\"bat\":" + (bat < 0 ? String("null") : String((long)(bat + 0.5))) + "}";
     return s;
 }
 

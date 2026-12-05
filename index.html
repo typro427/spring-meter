@@ -135,6 +135,7 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
         <div><span id="wTemp">–</span><small>temperature, °F</small></div>
         <div><span id="wHum">–</span><small id="wHumL">humidity, %</small></div>
       </div>
+      <div class="valve" id="wPower" hidden>Power: <b id="wPowerState">–</b></div>
       <div class="valve" id="wValve" hidden>Valve: <b id="wValveState">–</b></div>
       <p class="note" id="wNote"></p>
     </div>
@@ -231,7 +232,7 @@ function leakInfo(x, m){
   return { thr, low, leak: !!low && low.gpm >= thr, high: !!pace && pace.ratio >= 2, pace, fullDays: full.length };
 }
 
-const DEFAULTS = { psiRange: 100, maPerCount: 0.000628, lowPsi: 30, freezeF: 38 };
+const DEFAULTS = { psiRange: 2000, maPerCount: 0.000628, lowPsi: 30, freezeF: 38 };
 const cfg = (m, k) => (m && m[k] != null ? m[k] : DEFAULTS[k]);
 
 // 4-20 mA transmitter: raw ADC counts -> mA -> psi (0-psiRange)
@@ -250,6 +251,8 @@ function alertsFor(x, m){
   if (P && P.fault) out.push({ level: 'red', head: 'Pressure sensor problem', text: 'The transmitter is reading ' + P.mA.toFixed(1) + ' mA (normal is 4–20). Check its wiring.' });
   else if (P && P.psi < cfg(m, 'lowPsi')) out.push({ level: 'red', head: 'Low line pressure: ' + P.psi.toFixed(0) + ' psi',
     text: 'Below the ' + cfg(m, 'lowPsi') + ' psi alarm level. Check the pump, the pressure tank, or a break in the line.' });
+  if (x.sv != null && x.sv < 4) out.push({ level: 'red', head: 'Power outage: running on battery' + (x.bat != null ? ' (' + x.bat + '%)' : ''),
+    text: 'The 5 V supply reads ' + x.sv.toFixed(1) + ' V. Flow, temperature and the board stay on; pressure pauses until power returns.' });
   if (x.tf != null && x.tf <= cfg(m, 'freezeF')) out.push({ level: 'red', head: 'Freeze risk: ' + x.tf.toFixed(0) + '°F in the well house',
     text: 'At or below ' + cfg(m, 'freezeF') + '°F. Check the heater and insulation before pipes freeze.' });
   if (!L.leak && L.high) out.push({ level: 'amber', head: 'Unusually high use today: ' + Math.round(L.pace.ratio * 100) + '% of normal',
@@ -267,6 +270,9 @@ function renderWell(x, m){
   $('wTemp').className = x.tf != null && x.tf <= cfg(m, 'freezeF') ? 'bad' : '';
   $('wHum').textContent = x.rh != null ? Math.round(x.rh) : '–';
   $('wHumL').textContent = 'humidity, %' + (x.hpa != null ? ' · air ' + (x.hpa * 0.02953).toFixed(2) + ' inHg' : '');
+  $('wPower').hidden = x.sv == null && x.bat == null;
+  $('wPowerState').textContent = (x.sv != null ? (x.sv < 4 ? 'OUT — on battery' : 'on, ' + x.sv.toFixed(2) + ' V' + (x.sa != null ? ', ' + x.sa.toFixed(2) + ' A' : '')) : 'supply not monitored') +
+    (x.bat != null ? ' · battery ' + x.bat + '%' : '');
   $('wValve').hidden = x.rly == null;
   if (x.rly != null) { $('wValveState').textContent = x.rly ? 'OPEN (relay on)' : 'closed (relay off)'; }
   const missing = [];

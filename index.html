@@ -37,6 +37,10 @@ h1{font:700 clamp(26px,6vw,40px)/1.05 "Barlow Condensed",sans-serif;margin:0;tex
 .leak{background:var(--warn);color:#fff;border-radius:16px;padding:14px 18px;margin-bottom:16px;font-size:16px}
 .leak strong{display:block;font:700 clamp(22px,5.5vw,30px)/1.1 "Barlow Condensed",sans-serif;margin-bottom:2px}
 .leak.high{background:#a35a00}
+#alerts .leak{margin-bottom:10px}
+.ok{color:#2e9d5b}.bad{color:var(--warn)}
+.valve{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:15px}
+.valve b{padding:4px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
 .timer{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:16px}
 .tbox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px}
 .tbox .t{font:700 clamp(30px,8vw,44px)/1.05 "Barlow Condensed",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -106,7 +110,7 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
   <div class="card empty" id="empty" hidden><h2>No meters here yet</h2><p class="note">Meters for this system will show up here once their boards are installed and added.</p></div>
 
   <section id="dashView" hidden>
-    <div class="leak" id="leak" hidden><strong id="leakHead"></strong><span id="leakText"></span></div>
+    <div id="alerts"></div>
     <div class="hero" id="hero">
       <div>
         <div class="lbl">This hour so far</div>
@@ -122,6 +126,17 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
     <div class="timer">
       <div class="tbox" id="sinceBox"><div class="s">Last 10 gallons</div><div class="t" id="since">–</div><div class="s" id="sinceAt">&nbsp;</div></div>
       <div class="tbox" id="nextBox"><div class="s">Next 10 gallons</div><div class="t" id="next">–</div><div class="s" id="nextNote">&nbsp;</div></div>
+    </div>
+
+    <div class="card" id="wellCard">
+      <h2>Well house</h2>
+      <div class="stats">
+        <div><span id="wPsi">–</span><small id="wPsiL">line pressure, psi</small></div>
+        <div><span id="wTemp">–</span><small>temperature, °F</small></div>
+        <div><span id="wHum">–</span><small id="wHumL">humidity, %</small></div>
+      </div>
+      <div class="valve" id="wValve" hidden>Valve: <b id="wValveState">–</b></div>
+      <p class="note" id="wNote"></p>
     </div>
 
     <div class="card" id="leakCard">
@@ -216,6 +231,50 @@ function leakInfo(x, m){
   return { thr, low, leak: !!low && low.gpm >= thr, high: !!pace && pace.ratio >= 2, pace, fullDays: full.length };
 }
 
+const DEFAULTS = { psiRange: 100, maPerCount: 0.000628, lowPsi: 30, freezeF: 38 };
+const cfg = (m, k) => (m && m[k] != null ? m[k] : DEFAULTS[k]);
+
+// 4-20 mA transmitter: raw ADC counts -> mA -> psi (0-psiRange)
+function pressureOf(x, m){
+  if (x.pr == null) return null;
+  const mA = x.pr * cfg(m, 'maPerCount');
+  return { mA, fault: mA < 3.5 || mA > 21, psi: Math.max(0, (mA - 4) / 16 * cfg(m, 'psiRange')) };
+}
+
+// Every alert for a meter, most serious first. level: 'red' or 'amber'
+function alertsFor(x, m){
+  const out = [], L = leakInfo(x, m), P = pressureOf(x, m);
+  if (L.leak) out.push({ level: 'red', head: 'Possible leak: flow never dropped below ' + L.low.gpm.toFixed(1) + ' gal/min last night',
+    text: 'Even the quietest hour (' + hrL(L.low.t) + ') used ' + fmt(L.low.gal) + ' gallons, about ' + fmt(L.low.gpm * 1440) +
+      ' gal/day that nobody should be using. Alert level is ' + L.thr.toFixed(1) + ' gal/min.' });
+  if (P && P.fault) out.push({ level: 'red', head: 'Pressure sensor problem', text: 'The transmitter is reading ' + P.mA.toFixed(1) + ' mA (normal is 4–20). Check its wiring.' });
+  else if (P && P.psi < cfg(m, 'lowPsi')) out.push({ level: 'red', head: 'Low line pressure: ' + P.psi.toFixed(0) + ' psi',
+    text: 'Below the ' + cfg(m, 'lowPsi') + ' psi alarm level. Check the pump, the pressure tank, or a break in the line.' });
+  if (x.tf != null && x.tf <= cfg(m, 'freezeF')) out.push({ level: 'red', head: 'Freeze risk: ' + x.tf.toFixed(0) + '°F in the well house',
+    text: 'At or below ' + cfg(m, 'freezeF') + '°F. Check the heater and insulation before pipes freeze.' });
+  if (!L.leak && L.high) out.push({ level: 'amber', head: 'Unusually high use today: ' + Math.round(L.pace.ratio * 100) + '% of normal',
+    text: 'On pace for about ' + fmt(L.pace.today) + ' gallons today vs a ' + L.fullDays + '-day average of ' + fmt(L.pace.avg) +
+      '. Could be heavy use or a new leak; check tonight’s overnight low.' });
+  return out;
+}
+
+function renderWell(x, m){
+  const P = pressureOf(x, m);
+  $('wPsi').textContent = P ? (P.fault ? 'fault' : P.psi.toFixed(0)) : '–';
+  $('wPsi').className = P && (P.fault || P.psi < cfg(m, 'lowPsi')) ? 'bad' : '';
+  $('wPsiL').textContent = 'line pressure, psi' + (P ? ' (alarm below ' + cfg(m, 'lowPsi') + ')' : '');
+  $('wTemp').textContent = x.tf != null ? x.tf.toFixed(0) : '–';
+  $('wTemp').className = x.tf != null && x.tf <= cfg(m, 'freezeF') ? 'bad' : '';
+  $('wHum').textContent = x.rh != null ? Math.round(x.rh) : '–';
+  $('wHumL').textContent = 'humidity, %' + (x.hpa != null ? ' · air ' + (x.hpa * 0.02953).toFixed(2) + ' inHg' : '');
+  $('wValve').hidden = x.rly == null;
+  if (x.rly != null) { $('wValveState').textContent = x.rly ? 'OPEN (relay on)' : 'closed (relay off)'; }
+  const missing = [];
+  if (x.pr == null) missing.push('pressure transmitter');
+  if (x.tf == null) missing.push('temperature/humidity sensor');
+  $('wNote').textContent = missing.length ? 'Not connected yet: ' + missing.join(' and ') + '. Readings appear here automatically once installed.' : '';
+}
+
 function checkLeak(x){
   const L = leakInfo(x, meter);
   $('nThr').textContent = L.thr.toFixed(1);
@@ -228,18 +287,15 @@ function checkLeak(x){
   $('leakNote').textContent = (L.low ? '' : 'The first overnight reading appears after 5 am, once a full night (1–5 am) has been recorded. ') +
     (L.pace ? '' : 'The daily comparison starts after 3 full days of readings. ') +
     'Flow between 1 and 5 am should be close to zero when everyone is asleep; a high overnight low usually means a leak.';
-  const box = $('leak');
-  box.classList.toggle('high', !L.leak && L.high);
-  box.hidden = !(L.leak || L.high);
-  if (L.leak) {
-    $('leakHead').textContent = 'Possible leak: flow never dropped below ' + L.low.gpm.toFixed(1) + ' gal/min last night';
-    $('leakText').textContent = 'Even the quietest hour (' + hrL(L.low.t) + ') used ' + fmt(L.low.gal) + ' gallons, about ' +
-      fmt(L.low.gpm * 1440) + ' gal/day that nobody should be using. Alert level is ' + L.thr.toFixed(1) + ' gal/min.';
-  } else if (L.high) {
-    $('leakHead').textContent = 'Unusually high use today: ' + Math.round(L.pace.ratio * 100) + '% of normal';
-    $('leakText').textContent = 'On pace for about ' + fmt(L.pace.today) + ' gallons today vs a ' + L.fullDays + '-day average of ' +
-      fmt(L.pace.avg) + '. Could be heavy use or a new leak; check tonight’s overnight low.';
-  }
+  renderWell(x, meter);
+  const box = $('alerts');
+  box.innerHTML = '';
+  alertsFor(x, meter).forEach(al => {
+    const d = document.createElement('div'); d.className = 'leak' + (al.level === 'amber' ? ' high' : '');
+    const h = document.createElement('strong'); h.textContent = al.head;
+    const t = document.createElement('span'); t.textContent = al.text;
+    d.append(h, t); box.append(d);
+  });
 }
 
 function updateTimers(){
@@ -434,7 +490,7 @@ function tick(){ if (lastOk && !$('status').classList.contains('err')) {
   const s = Math.round((Date.now() - lastOk) / 1000);
   setStatus('Live · updated ' + (s < 5 ? 'just now' : s + 's ago'), 'live'); } }
 
-function isLeaking(x, id){ return !!x && leakInfo(x, meterById(id)).leak; }
+function isLeaking(x, id){ return !!x && alertsFor(x, meterById(id)).some(a => a.level === 'red'); }
 
 function drawTabs(){
   $('tabs').innerHTML = '';
@@ -442,7 +498,7 @@ function drawTabs(){
     const a = document.createElement('a');
     a.href = '#' + sy.slug; a.textContent = sy.name;
     if (sy === sys) a.className = 'on';
-    if (sy.meters.some(m => isLeaking(chipData.get(m.id), m.id))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Possible leak'; a.append(d); }
+    if (sy.meters.some(m => isLeaking(chipData.get(m.id), m.id))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Alert'; a.append(d); }
     $('tabs').append(a);
   });
 }
@@ -457,7 +513,7 @@ function drawChips(){
     const x = chipData.get(m.id), b = document.createElement('button');
     b.className = 'mchip' + (m === meter ? ' on' : '');
     const n = document.createElement('div'); n.className = 'n'; n.textContent = m.name;
-    if (isLeaking(x, m.id)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Possible leak'; n.append(d); }
+    if (isLeaking(x, m.id)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Alert'; n.append(d); }
     const v = document.createElement('div'); v.className = 'v';
     v.textContent = x ? x.gpm.toFixed(1) + ' gal/min · ' + fmt(x.d[0] * x.gpp) + ' gal today' : 'loading…';
     b.append(n, v);
@@ -470,7 +526,7 @@ function selectMeter(m){
   meter = m; pollGen++;
   last = null; lastOk = 0; seenTot = null; seenTotAt = 0; hoverI = null; series = null;
   $('dashView').hidden = !m;
-  $('leak').hidden = true;
+  $('alerts').innerHTML = '';
   drawChips();
   if (!m) return;
   ['hourNow','flow','today','since','next','sTot','sAvg','sPeak'].forEach(k => $(k).textContent = '–');

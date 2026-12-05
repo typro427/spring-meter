@@ -13,6 +13,12 @@
  *   data - totals, flow, last 24 hours, 30 days, 8 weeks
  *   hist - all 168 hourly totals (7 days)
  *
+ * Optional I2C sensors (each is detected at startup; anything not plugged in is skipped):
+ *   Adafruit BME280         (0x77 or 0x76)  temperature, humidity, air pressure
+ *   NCD 1-ch 4-20 mA ADS1115 (0x48)          line pressure transmitter (raw counts sent;
+ *                                             the dashboard converts to psi)
+ *   NCD 1-ch signal relay    (0x20, MCP23008) valve control
+ *
  * Cloud events:
  *   spring_daily     - each midnight, yesterday's gallons
  *   spring_no_flow   - no water for NO_FLOW_HOURS
@@ -21,12 +27,13 @@
  * Cloud functions:
  *   setGPP  "10"   - gallons per pulse
  *   reset   "all"  - wipe all history and totals
+ *   valve   "on" / "off" / "status" - switch the relay (returns 1 = on, 0 = off, -1 = no relay)
  */
 
 #include "Particle.h"
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(1);
+PRODUCT_VERSION(2);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -196,6 +203,142 @@ String joinArr(const uint32_t *arr, int len) {
     return s + "]";
 }
 
+// ---------- I2C sensors ----------
+bool i2cPresent(uint8_t a) { Wire.beginTransmission(a); return Wire.endTransmission() == 0; }
+
+bool i2cWrite8(uint8_t a, uint8_t reg, uint8_t v) {
+    Wire.beginTransmission(a); Wire.write(reg); Wire.write(v); return Wire.endTransmission() == 0;
+}
+
+bool i2cRead(uint8_t a, uint8_t reg, uint8_t *buf, uint8_t n) {
+    Wire.beginTransmission(a); Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom(a, n) != n) return false;
+    for (uint8_t i = 0; i < n; i++) buf[i] = Wire.read();
+    return true;
+}
+
+// --- BME280 (small built-in driver, no library needed) ---
+uint8_t bmeAddr = 0;
+struct { uint16_t T1; int16_t T2, T3; uint16_t P1; int16_t P2, P3, P4, P5, P6, P7, P8, P9;
+         uint8_t H1; int16_t H2; uint8_t H3; int16_t H4, H5; int8_t H6; } bc;
+double envTempF = NAN, envHum = NAN, envHpa = NAN;
+
+bool bmeBegin() {
+    const uint8_t addrs[2] = { 0x77, 0x76 };
+    for (uint8_t a : addrs) {
+        uint8_t id;
+        if (i2cPresent(a) && i2cRead(a, 0xD0, &id, 1) && id == 0x60) { bmeAddr = a; break; }
+    }
+    if (!bmeAddr) return false;
+    uint8_t c[26], e[7];
+    if (!i2cRead(bmeAddr, 0x88, c, 26) || !i2cRead(bmeAddr, 0xE1, e, 7)) { bmeAddr = 0; return false; }
+    auto u16 = [&](int i) { return (uint16_t)(c[i] | (c[i + 1] << 8)); };
+    auto s16 = [&](int i) { return (int16_t)(c[i] | (c[i + 1] << 8)); };
+    bc.T1 = u16(0); bc.T2 = s16(2); bc.T3 = s16(4);
+    bc.P1 = u16(6); bc.P2 = s16(8); bc.P3 = s16(10); bc.P4 = s16(12); bc.P5 = s16(14);
+    bc.P6 = s16(16); bc.P7 = s16(18); bc.P8 = s16(20); bc.P9 = s16(22);
+    bc.H1 = c[25];
+    bc.H2 = (int16_t)(e[0] | (e[1] << 8)); bc.H3 = e[2];
+    bc.H4 = (int16_t)(((int8_t)e[3] << 4) | (e[4] & 0x0F));
+    bc.H5 = (int16_t)(((int8_t)e[5] << 4) | (e[4] >> 4));
+    bc.H6 = (int8_t)e[6];
+    i2cWrite8(bmeAddr, 0xF2, 0x01);   // humidity x1 (must be set before ctrl_meas)
+    i2cWrite8(bmeAddr, 0xF5, 0xA0);   // 1 s standby
+    i2cWrite8(bmeAddr, 0xF4, 0x27);   // temp x1, pressure x1, normal mode
+    return true;
+}
+
+void bmeRead() {
+    uint8_t b[8];
+    if (!bmeAddr || !i2cRead(bmeAddr, 0xF7, b, 8)) { envTempF = envHum = envHpa = NAN; return; }
+    int32_t aP = ((int32_t)b[0] << 12) | ((int32_t)b[1] << 4) | (b[2] >> 4);
+    int32_t aT = ((int32_t)b[3] << 12) | ((int32_t)b[4] << 4) | (b[5] >> 4);
+    int32_t aH = ((int32_t)b[6] << 8) | b[7];
+    double v1 = (aT / 16384.0 - bc.T1 / 1024.0) * bc.T2;
+    double v2 = (aT / 131072.0 - bc.T1 / 8192.0); v2 = v2 * v2 * bc.T3;
+    double tFine = v1 + v2;
+    double tC = tFine / 5120.0;
+    // pressure (Pa)
+    double p1 = tFine / 2.0 - 64000.0;
+    double p2 = p1 * p1 * bc.P6 / 32768.0;
+    p2 = p2 + p1 * bc.P5 * 2.0;
+    p2 = p2 / 4.0 + bc.P4 * 65536.0;
+    p1 = (bc.P3 * p1 * p1 / 524288.0 + bc.P2 * p1) / 524288.0;
+    p1 = (1.0 + p1 / 32768.0) * bc.P1;
+    double pa = NAN;
+    if (p1 != 0) {
+        pa = 1048576.0 - aP;
+        pa = (pa - p2 / 4096.0) * 6250.0 / p1;
+        double q1 = bc.P9 * pa * pa / 2147483648.0, q2 = pa * bc.P8 / 32768.0;
+        pa = pa + (q1 + q2 + bc.P7) / 16.0;
+    }
+    // humidity (%)
+    double h = tFine - 76800.0;
+    h = (aH - (bc.H4 * 64.0 + bc.H5 / 16384.0 * h)) *
+        (bc.H2 / 65536.0 * (1.0 + bc.H6 / 67108864.0 * h * (1.0 + bc.H3 / 67108864.0 * h)));
+    h = h * (1.0 - bc.H1 * h / 524288.0);
+    if (h > 100) h = 100;
+    if (h < 0) h = 0;
+    envTempF = tC * 9.0 / 5.0 + 32.0;
+    envHum = h;
+    envHpa = pa / 100.0;
+}
+
+// --- NCD 4-20 mA receiver (ADS1115, channel 0) ---
+const uint8_t ADS_ADDR = 0x48;
+bool adsFound = false;
+int32_t loopRaw = -1;     // raw ADC counts, -1 = no reading
+
+void adsRead() {
+    if (!adsFound) { loopRaw = -1; return; }
+    // single-shot, AIN0 vs GND, +/-6.144 V range, 128 samples/s, comparator off
+    Wire.beginTransmission(ADS_ADDR); Wire.write(0x01); Wire.write(0xC1); Wire.write(0x83);
+    if (Wire.endTransmission() != 0) { loopRaw = -1; return; }
+    delay(10);
+    uint8_t b[2];
+    if (!i2cRead(ADS_ADDR, 0x00, b, 2)) { loopRaw = -1; return; }
+    loopRaw = (int16_t)((b[0] << 8) | b[1]);
+}
+
+// --- NCD signal relay (MCP23008, GP0) ---
+const uint8_t RELAY_ADDR = 0x20;
+bool relayFound = false, relayOn = false;
+
+void relaySet(bool on) {
+    if (!relayFound) return;
+    if (i2cWrite8(RELAY_ADDR, 0x09, on ? 0x01 : 0x00)) relayOn = on;
+}
+
+int valveFn(String arg) {
+    if (!relayFound) return -1;
+    if (arg == "on") relaySet(true);
+    else if (arg == "off") relaySet(false);
+    return relayOn ? 1 : 0;
+}
+
+unsigned long lastSensorMs = 0;
+
+void sensorsBegin() {
+    Wire.begin();
+    bmeBegin();
+    adsFound = i2cPresent(ADS_ADDR);
+    relayFound = i2cPresent(RELAY_ADDR);
+    if (relayFound) { i2cWrite8(RELAY_ADDR, 0x00, 0x00); relaySet(false); }   // all outputs, valve off at startup
+}
+
+void sensorsLoop() {
+    if (millis() - lastSensorMs < 5000) return;
+    lastSensorMs = millis();
+    bmeRead();
+    adsRead();
+}
+
+String num(double v, int decimals) {
+    if (v != v) return "null";      // NaN = sensor missing
+    return String(v, decimals);
+}
+
 String dataJson() {
     String s = "{";
     s += String::format("\"gpp\":%g,\"now\":%ld,\"off\":%ld,\"gpm\":%.1f,\"tot\":%lu,\"ok\":%d,\"lp\":%ld,",
@@ -203,7 +346,10 @@ String dataJson() {
         flowGPM(), (unsigned long)d.totalPulses, Time.isValid() ? 1 : 0, (long)lastPulseUnix);
     s += "\"h\":" + joinArr(d.hours, 24) + ",";
     s += "\"d\":" + joinArr(d.days, N_DAYS) + ",";
-    s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + "}";
+    s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + ",";
+    s += "\"tf\":" + num(envTempF, 1) + ",\"rh\":" + num(envHum, 0) + ",\"hpa\":" + num(envHpa, 1) + ",";
+    s += "\"pr\":" + (loopRaw < 0 ? String("null") : String((long)loopRaw)) + ",";
+    s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + "}";
     return s;
 }
 
@@ -249,6 +395,9 @@ void setup() {
     Particle.variable("hist", histJson);
     Particle.function("setGPP", setGPP);
     Particle.function("reset", resetAll);
+    Particle.function("valve", valveFn);
+
+    sensorsBegin();
 }
 
 void loop() {
@@ -277,6 +426,7 @@ void loop() {
     }
 
     checkNoFlow();
+    sensorsLoop();
 
     if (dirty && millis() - lastSaveMs >= SAVE_INTERVAL_MS) saveData();
 }

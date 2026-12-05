@@ -4,7 +4,13 @@ Live water-usage dashboard for a Particle Boron counting pulses from a DAE AS320
 
 - `server.js` - tiny Node web service (Render). Serves the page and `/api/data`, which reads the Boron's `data` variable from the Particle Cloud.
 - `index.html` - the dashboard.
-- `firmware/spring-water-meter.ino` - Boron firmware.
+- `firmware/spring-water-meter.ino` - Boron firmware: pulse water meter plus optional I2C sensors
+  (BME280 temp/humidity/air pressure, NCD 4-20 mA receiver for a line-pressure transmitter, NCD relay for a valve).
+  Sensors that aren't plugged in are skipped, so the same firmware runs on every site.
+
+Per-meter options in `sites.json` (all optional): `psiRange` (transmitter full scale, default 100),
+`maPerCount` (4-20 mA calibration, default 0.000628), `lowPsi` (low-pressure alarm, default 30),
+`freezeF` (freeze alarm, default 38), `nightLeakGpm` (overnight leak alarm, default 2).
 
 Water systems and their meters are listed in `sites.json` (one tab per system; add a meter with its name and Particle device ID).
 

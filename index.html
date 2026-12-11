@@ -270,6 +270,7 @@ function renderWell(x, m){
   $('wTemp').className = x.tf != null && x.tf <= cfg(m, 'freezeF') ? 'bad' : '';
   $('wHum').textContent = x.rh != null ? Math.round(x.rh) : '–';
   $('wHumL').textContent = 'humidity, %' + (x.hpa != null ? ' · air ' + (x.hpa * 0.02953).toFixed(2) + ' inHg' : '');
+  if (x.btf != null) $('wHumL').textContent += ' · inside box ' + x.btf.toFixed(0) + '°F, ' + Math.round(x.brh) + '%';
   $('wPower').hidden = x.sv == null && x.bat == null;
   $('wPowerState').textContent = (x.sv != null ? (x.sv < 4 ? 'OUT — on battery' : 'on, ' + x.sv.toFixed(2) + ' V' + (x.sa != null ? ', ' + x.sa.toFixed(2) + ' A' : '')) : 'supply not monitored') +
     (x.bat != null ? ' · battery ' + x.bat + '%' : '');

@@ -18,7 +18,11 @@
  *   NCD 1-ch 4-20 mA ADS1115 (0x48)          line pressure transmitter (raw counts sent;
  *                                             the dashboard converts to psi)
  *   NCD 1-ch signal relay    (0x20, MCP23008) valve control
- *   Adafruit INA260          (0x40)          5 V supply voltage/current -> power-outage alert
+ *   Adafruit INA260          (0x41 or 0x40)  5 V supply voltage/current -> power-outage alert
+ *                                             (bridge its A0 jumper -> 0x41 when an Si7021 is fitted)
+ *   Adafruit Si7021          (0x40)          temperature + humidity. Used for the well-house
+ *                                             reading when there is no BME280; with a BME280
+ *                                             fitted it is reported as the inside-the-box reading
  *
  * Cloud events:
  *   power_out / power_ok - 5 V supply lost / restored (needs the INA260)
@@ -35,7 +39,7 @@
 #include "Particle.h"
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(3);
+PRODUCT_VERSION(4);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -320,8 +324,43 @@ int valveFn(String arg) {
 }
 
 // --- Adafruit INA260 on the 5 V supply line (power-outage detection) ---
-const uint8_t INA_ADDR = 0x40;
+uint8_t INA_ADDR = 0;          // found at startup: 0x41 (A0 bridged) or 0x40
 bool inaFound = false;
+
+// Identify an INA260 by its manufacturer ID register (0xFE = 0x5449, "TI")
+bool isIna260(uint8_t a) {
+    uint8_t b[2];
+    return i2cPresent(a) && i2cRead(a, 0xFE, b, 2) && b[0] == 0x54 && b[1] == 0x49;
+}
+
+// --- Adafruit Si7021 (fixed address 0x40) ---
+const uint8_t SI_ADDR = 0x40;
+bool siFound = false;
+double siTempF = NAN, siHum = NAN;
+
+bool isSi7021() {
+    uint8_t r;
+    // user register 1 reads 0x3A after power-up; the INA260 has no register 0xE7
+    return i2cPresent(SI_ADDR) && i2cRead(SI_ADDR, 0xE7, &r, 1) && (r & 0x7E) == 0x3A;
+}
+
+void siRead() {
+    if (!siFound) { siTempF = siHum = NAN; return; }
+    Wire.beginTransmission(SI_ADDR); Wire.write(0xF5);            // measure humidity, no hold
+    if (Wire.endTransmission() != 0) { siTempF = siHum = NAN; return; }
+    delay(30);
+    if (Wire.requestFrom(SI_ADDR, (uint8_t)2) != 2) { siTempF = siHum = NAN; return; }
+    uint16_t rhCode = (Wire.read() << 8) | Wire.read();
+    uint8_t t[2];
+    if (!i2cRead(SI_ADDR, 0xE0, t, 2)) { siTempF = siHum = NAN; return; }  // temp from that measurement
+    uint16_t tCode = (t[0] << 8) | t[1];
+    double rh = 125.0 * rhCode / 65536.0 - 6.0;
+    if (rh > 100) rh = 100;
+    if (rh < 0) rh = 0;
+    double tc = 175.72 * tCode / 65536.0 - 46.85;
+    siHum = rh;
+    siTempF = tc * 9.0 / 5.0 + 32.0;
+}
 double supplyV = NAN, supplyA = NAN;
 bool powerOutAlerted = false;
 
@@ -347,7 +386,10 @@ void sensorsBegin() {
     bmeBegin();
     adsFound = i2cPresent(ADS_ADDR);
     relayFound = i2cPresent(RELAY_ADDR);
-    inaFound = i2cPresent(INA_ADDR);
+    if (isIna260(0x41)) INA_ADDR = 0x41;
+    else if (isIna260(0x40)) INA_ADDR = 0x40;
+    inaFound = INA_ADDR != 0;
+    siFound = (INA_ADDR != 0x40) && isSi7021();     // both at 0x40 can't work: INA260 must be moved
     if (relayFound) { i2cWrite8(RELAY_ADDR, 0x00, 0x00); relaySet(false); }   // all outputs, valve off at startup
 }
 
@@ -357,6 +399,7 @@ void sensorsLoop() {
     bmeRead();
     adsRead();
     inaRead();
+    siRead();
 }
 
 String num(double v, int decimals) {
@@ -372,7 +415,9 @@ String dataJson() {
     s += "\"h\":" + joinArr(d.hours, 24) + ",";
     s += "\"d\":" + joinArr(d.days, N_DAYS) + ",";
     s += "\"w\":" + joinArr(d.weeks, N_WEEKS) + ",";
-    s += "\"tf\":" + num(envTempF, 1) + ",\"rh\":" + num(envHum, 0) + ",\"hpa\":" + num(envHpa, 1) + ",";
+    bool useSi = !bmeAddr && siFound;
+    s += "\"tf\":" + num(useSi ? siTempF : envTempF, 1) + ",\"rh\":" + num(useSi ? siHum : envHum, 0) + ",\"hpa\":" + num(envHpa, 1) + ",";
+    if (bmeAddr && siFound) s += "\"btf\":" + num(siTempF, 1) + ",\"brh\":" + num(siHum, 0) + ",";
     s += "\"pr\":" + (loopRaw < 0 ? String("null") : String((long)loopRaw)) + ",";
     s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + ",";
     s += "\"sv\":" + num(supplyV, 2) + ",\"sa\":" + num(supplyA, 2) + ",";

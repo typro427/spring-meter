@@ -43,7 +43,7 @@
 #endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(4);
+PRODUCT_VERSION(5);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -348,8 +348,79 @@ bool isSi7021() {
     return i2cPresent(SI_ADDR) && i2cRead(SI_ADDR, 0xE7, &r, 1) && (r & 0x7E) == 0x3A;
 }
 
+// Some boards have the Si7021's SDA wire on the pin labeled MO (D12) instead of
+// SDA (D0). If the sensor isn't on the normal I2C bus, we talk to it in software
+// on MO (data) + SCL (D1). Lines are open-drain: pull low, or let go and the
+// sensor board's own pull-up resistors raise them.
+const int SW_SDA = D12, SW_SCL = D1;
+bool siSoft = false;
+void swLow(int p)  { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
+void swRel(int p)  { pinMode(p, INPUT); }
+void swDly()       { delayMicroseconds(5); }
+void swStart() { swRel(SW_SDA); swRel(SW_SCL); swDly(); swLow(SW_SDA); swDly(); swLow(SW_SCL); swDly(); }
+void swStop()  { swLow(SW_SDA); swDly(); swRel(SW_SCL); swDly(); swRel(SW_SDA); swDly(); }
+bool swWriteByte(uint8_t b) {
+    for (int i = 7; i >= 0; i--) {
+        if (b & (1 << i)) swRel(SW_SDA); else swLow(SW_SDA);
+        swDly(); swRel(SW_SCL); swDly(); swLow(SW_SCL);
+    }
+    swRel(SW_SDA); swDly(); swRel(SW_SCL); swDly();
+    bool ack = digitalRead(SW_SDA) == LOW;
+    swLow(SW_SCL); swDly();
+    return ack;
+}
+uint8_t swReadByte(bool ack) {
+    uint8_t b = 0; swRel(SW_SDA);
+    for (int i = 0; i < 8; i++) {
+        swDly(); swRel(SW_SCL); swDly();
+        b = (b << 1) | (digitalRead(SW_SDA) ? 1 : 0);
+        swLow(SW_SCL);
+    }
+    if (ack) swLow(SW_SDA); else swRel(SW_SDA);
+    swDly(); swRel(SW_SCL); swDly(); swLow(SW_SCL); swRel(SW_SDA);
+    return b;
+}
+bool swCmd(uint8_t cmd) {
+    swStart(); bool ok = swWriteByte(SI_ADDR << 1) && swWriteByte(cmd);
+    if (!ok) swStop();
+    return ok;
+}
+bool swRead(uint8_t *buf, uint8_t n) {
+    swStart();
+    if (!swWriteByte((SI_ADDR << 1) | 1)) { swStop(); return false; }
+    for (uint8_t i = 0; i < n; i++) buf[i] = swReadByte(i < n - 1);
+    swStop(); return true;
+}
+bool siSoftDetect() {
+    uint8_t r;
+    if (!swCmd(0xE7)) return false;               // read user register 1
+    swStop();
+    return swRead(&r, 1) && (r & 0x7E) == 0x3A;
+}
+
+void siStore(uint16_t rhCode, uint16_t tCode) {
+    double rh = 125.0 * rhCode / 65536.0 - 6.0;
+    if (rh > 100) rh = 100;
+    if (rh < 0) rh = 0;
+    double tc = 175.72 * tCode / 65536.0 - 46.85;
+    siHum = rh;
+    siTempF = tc * 9.0 / 5.0 + 32.0;
+}
+
 void siRead() {
     if (!siFound) { siTempF = siHum = NAN; return; }
+    if (siSoft) {
+        uint8_t b[2];
+        if (!swCmd(0xF5)) { siTempF = siHum = NAN; return; }
+        swStop(); delay(30);
+        if (!swRead(b, 2)) { siTempF = siHum = NAN; return; }
+        uint16_t rhCode = (b[0] << 8) | b[1];
+        if (!swCmd(0xE0)) { siTempF = siHum = NAN; return; }
+        swStop();
+        if (!swRead(b, 2)) { siTempF = siHum = NAN; return; }
+        siStore(rhCode, (b[0] << 8) | b[1]);
+        return;
+    }
     Wire.beginTransmission(SI_ADDR); Wire.write(0xF5);            // measure humidity, no hold
     if (Wire.endTransmission() != 0) { siTempF = siHum = NAN; return; }
     delay(30);
@@ -357,13 +428,7 @@ void siRead() {
     uint16_t rhCode = (Wire.read() << 8) | Wire.read();
     uint8_t t[2];
     if (!i2cRead(SI_ADDR, 0xE0, t, 2)) { siTempF = siHum = NAN; return; }  // temp from that measurement
-    uint16_t tCode = (t[0] << 8) | t[1];
-    double rh = 125.0 * rhCode / 65536.0 - 6.0;
-    if (rh > 100) rh = 100;
-    if (rh < 0) rh = 0;
-    double tc = 175.72 * tCode / 65536.0 - 46.85;
-    siHum = rh;
-    siTempF = tc * 9.0 / 5.0 + 32.0;
+    siStore(rhCode, (t[0] << 8) | t[1]);
 }
 double supplyV = NAN, supplyA = NAN;
 bool powerOutAlerted = false;
@@ -394,6 +459,12 @@ void sensorsBegin() {
     else if (isIna260(0x40)) INA_ADDR = 0x40;
     inaFound = INA_ADDR != 0;
     siFound = (INA_ADDR != 0x40) && isSi7021();     // both at 0x40 can't work: INA260 must be moved
+    // Nothing else on the normal bus and no Si7021 there: look for it on MO + SCL
+    if (!siFound && !bmeAddr && !adsFound && !relayFound && !inaFound) {
+        Wire.end();
+        siSoft = siFound = siSoftDetect();
+        if (!siFound) { swRel(SW_SDA); Wire.begin(); }
+    }
     if (relayFound) { i2cWrite8(RELAY_ADDR, 0x00, 0x00); relaySet(false); }   // all outputs, valve off at startup
 }
 
@@ -404,6 +475,9 @@ void sensorsLoop() {
     adsRead();
     inaRead();
     siRead();
+    // Sensor plugged in after start-up? look again once a minute
+    static unsigned long lastScan = 0;
+    if (!siFound && !bmeAddr && !adsFound && !relayFound && !inaFound && millis() - lastScan > 60000) { lastScan = millis(); sensorsBegin(); }
 }
 
 String num(double v, int decimals) {
@@ -426,6 +500,7 @@ String dataJson() {
     s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + ",";
     s += "\"sv\":" + num(supplyV, 2) + ",\"sa\":" + num(supplyA, 2) + ",";
     float bat = System.batteryCharge();
+    s += "\"si\":" + String(siFound ? (siSoft ? 2 : 1) : 0) + ",";   // Si7021: 0 none, 1 SDA pin, 2 MO pin
     s += "\"bat\":" + (bat < 0 ? String("null") : String((long)(bat + 0.5))) + "}";
     return s;
 }

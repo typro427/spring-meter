@@ -17,6 +17,50 @@ const sites = JSON.parse(fs.readFileSync(path.join(__dirname, 'sites.json'), 'ut
 const knownIds = new Set(sites.systems.flatMap(s => s.meters.map(m => m.id)));
 const caches = new Map();   // device id -> { at, status, body }
 
+// Display names edited on the dashboard are saved in each device's Particle
+// "notes" (as a line "Dashboard name: ..."), so they survive Render restarts.
+const NAME_RE = /^Dashboard name: (.*)$/m;
+const names = new Map();     // device id -> custom name
+let namesAt = 0;
+
+async function particle(id, opts = {}) {
+  const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(id)}`, {
+    ...opts,
+    headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) { const e = new Error('http ' + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+
+async function loadNames() {
+  if (!TOKEN || Date.now() - namesAt < 60000) return;
+  namesAt = Date.now();
+  await Promise.all([...knownIds].map(async id => {
+    try { const d = await particle(id); const m = (d.notes || '').match(NAME_RE);
+      if (m && m[1].trim()) names.set(id, m[1].trim()); else names.delete(id); } catch (e) {}
+  }));
+}
+
+async function saveName(id, name) {
+  const d = await particle(id);
+  const rest = (d.notes || '').replace(NAME_RE, '').trim();
+  const notes = (name ? 'Dashboard name: ' + name : '') + (rest ? (name ? '\n' : '') + rest : '');
+  await particle(id, { method: 'PUT', body: JSON.stringify({ notes }) });
+  if (name) names.set(id, name); else names.delete(id);
+}
+
+function sitesWithNames() {
+  return { systems: sites.systems.map(s => ({ ...s, meters: s.meters.map(m => ({
+    ...m, defaultName: m.name, name: names.get(m.id) || m.name })) })) };
+}
+
+function readBody(req) {
+  return new Promise((ok, bad) => { let b = '';
+    req.on('data', c => { b += c; if (b.length > 2000) { bad(new Error('too big')); req.destroy(); } });
+    req.on('end', () => ok(b)); req.on('error', bad); });
+}
+
 async function readVar(id, name) {
   const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(id)}/${name}`, {
     headers: { Authorization: 'Bearer ' + TOKEN },
@@ -47,8 +91,21 @@ async function readDevice(id) {
 http.createServer(async (req, res) => {
   const url = req.url.split('?')[0];
   if (url === '/api/sites') {
+    await loadNames();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify(sites));
+    return res.end(JSON.stringify(sitesWithNames()));
+  }
+  if (url === '/api/name' && req.method === 'POST') {
+    const send = (st, o) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    try {
+      const { id, name } = JSON.parse(await readBody(req));
+      if (!knownIds.has(id)) return send(404, { error: 'Unknown meter' });
+      const clean = String(name || '').replace(/[\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+      await saveName(id, clean);
+      return send(200, { ok: true, name: clean || sites.systems.flatMap(s => s.meters).find(m => m.id === id).name });
+    } catch (e) {
+      return send(502, { error: e.status === 401 ? 'Particle token was rejected' : 'Could not save the name, try again' });
+    }
   }
   if (url === '/api/data') {
     const id = new URL(req.url, 'http://x').searchParams.get('m') || '';

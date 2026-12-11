@@ -78,6 +78,11 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 .mchip.on{border-color:var(--water);box-shadow:0 0 0 2px var(--water) inset}
 .mchip .n{font-weight:600;display:flex;align-items:center;gap:6px}
 .mchip .v{font-size:14px;color:var(--mute);font-weight:400}
+.mchip .ed{margin:0 0 0 auto;min-height:32px;padding:0 8px;background:transparent;color:var(--mute);border:0;font-size:15px}
+.mchip .ed:hover{color:var(--water)}
+.rename{display:flex;gap:8px;align-items:center;margin:-6px 0 16px;flex-wrap:wrap}
+.rename input{flex:1;min-width:160px;padding:10px}
+.rename button{margin:0}
 .mchip .leakdot{width:9px;height:9px;border-radius:50%;background:var(--warn)}
 .empty{text-align:center;padding:40px 20px}
 .empty h2{margin-bottom:6px}
@@ -107,6 +112,12 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 
   <nav class="tabs" id="tabs"></nav>
   <div class="meters" id="meters" hidden></div>
+  <form class="rename" id="renameForm" hidden>
+    <input id="renameIn" maxlength="40" aria-label="Meter name" placeholder="Meter name">
+    <button type="submit" id="renameSave">Save</button>
+    <button type="button" class="ghost" id="renameCancel">Cancel</button>
+    <span class="note" id="renameMsg"></span>
+  </form>
   <div class="card empty" id="empty" hidden><h2>No meters here yet</h2><p class="note">Meters for this system will show up here once their boards are installed and added.</p></div>
 
   <section id="dashView" hidden>
@@ -513,14 +524,19 @@ function drawTabs(){
 function drawChips(){
   drawTabs();
   const box = $('meters');
-  box.hidden = !sys || sys.meters.length < 2;
+  box.hidden = !sys || sys.meters.length < 1;
   if (box.hidden) return;
   box.innerHTML = '';
   sys.meters.forEach(m => {
     const x = chipData.get(m.id), b = document.createElement('button');
     b.className = 'mchip' + (m === meter ? ' on' : '');
-    const n = document.createElement('div'); n.className = 'n'; n.textContent = m.name;
+    const n = document.createElement('div'); n.className = 'n';
+    const t = document.createElement('span'); t.textContent = m.name; n.append(t);
     if (isLeaking(x, m.id)) { const d = document.createElement('span'); d.className = 'leakdot'; d.title = 'Alert'; n.append(d); }
+    const ed = document.createElement('span'); ed.className = 'ed'; ed.textContent = '✎'; ed.title = 'Rename';
+    ed.setAttribute('role', 'button'); ed.setAttribute('aria-label', 'Rename ' + m.name);
+    ed.addEventListener('click', e => { e.stopPropagation(); openRename(m); });
+    n.append(ed);
     const v = document.createElement('div'); v.className = 'v';
     v.textContent = x ? x.gpm.toFixed(1) + ' gal/min · ' + fmt(x.d[0] * x.gpp) + ' gal today' : 'loading…';
     b.append(n, v);
@@ -528,6 +544,27 @@ function drawChips(){
     box.append(b);
   });
 }
+
+let renaming = null;
+function openRename(m){
+  renaming = m; $('renameForm').hidden = false; $('renameMsg').textContent = '';
+  $('renameIn').value = m.name; $('renameIn').focus(); $('renameIn').select();
+}
+function closeRename(){ renaming = null; $('renameForm').hidden = true; }
+$('renameCancel').addEventListener('click', closeRename);
+$('renameForm').addEventListener('submit', async e => {
+  e.preventDefault(); if (!renaming) return;
+  const m = renaming, name = $('renameIn').value.trim();
+  $('renameSave').disabled = true; $('renameMsg').textContent = 'Saving…';
+  try {
+    const r = await fetch('/api/name', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: m.id, name }) });
+    const j = await r.json();
+    if (!r.ok || j.error) throw new Error(j.error || 'Could not save');
+    m.name = j.name; closeRename(); drawChips();
+  } catch (err) { $('renameMsg').textContent = err.message; }
+  $('renameSave').disabled = false;
+});
 
 function selectMeter(m){
   meter = m; pollGen++;

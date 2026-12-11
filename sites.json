@@ -1,10 +1,40 @@
-{"systems":[
- {"name":"Deerfield Water System","slug":"deerfield","meters":[{"name":"Pool Well","id":"e00fce6899318aaf4001e037"}]},
- {"name":"McCloud Mountain","slug":"mccloud","meters":[]},
- {"name":"Springs Dock","slug":"springs-dock","meters":[]},
- {"name":"New Meters","slug":"new","meters":[
-  {"name":"pp_001","id":"e00fce68c3f0a9b3c0c18ec4"},
-  {"name":"pp_003","id":"e00fce6808020114755fb10f"},
-  {"name":"pp_004","id":"e00fce6878ef8b610d3aba2a"},
-  {"name":"pp_005","id":"e00fce68ec636a2426233b6a"}]}
-]}
+{
+ "systems": [
+  {
+   "name": "Deerfield Water System",
+   "slug": "deerfield",
+   "meters": [
+    {
+     "name": "Pool Well",
+     "id": "e00fce6899318aaf4001e037"
+    },
+    {
+     "name": "pp_001",
+     "id": "e00fce68c3f0a9b3c0c18ec4"
+    },
+    {
+     "name": "pp_003",
+     "id": "e00fce6808020114755fb10f"
+    },
+    {
+     "name": "pp_004",
+     "id": "e00fce6878ef8b610d3aba2a"
+    },
+    {
+     "name": "pp_005",
+     "id": "e00fce68ec636a2426233b6a"
+    }
+   ]
+  },
+  {
+   "name": "McCloud Mountain",
+   "slug": "mccloud",
+   "meters": []
+  },
+  {
+   "name": "Springs Dock",
+   "slug": "springs-dock",
+   "meters": []
+  }
+ ]
+}

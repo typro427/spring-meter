@@ -89,6 +89,14 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
 .rename{display:flex;gap:8px;align-items:center;margin:-6px 0 16px;flex-wrap:wrap}
 .rename input{flex:1;min-width:160px;padding:10px}
 .rename button{margin:0}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line);cursor:pointer}
+.srow .sn{font-weight:600}
+#setList h3{margin:18px 0 4px;font-size:15px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+.sw{appearance:none;-webkit-appearance:none;flex:none;width:52px;height:30px;border-radius:15px;background:var(--line);position:relative;cursor:pointer;transition:background .15s;padding:0;border:0;margin:0}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .15s}
+.sw:checked{background:var(--water)}
+.sw:checked::after{transform:translateX(22px)}
+.sw:disabled{opacity:.5}
 .mchip .leakdot{width:9px;height:9px;border-radius:50%;background:var(--warn)}
 .empty{text-align:center;padding:40px 20px}
 .empty h2{margin-bottom:6px}
@@ -124,7 +132,15 @@ button.ghost{background:transparent;color:var(--water);border:1px solid var(--li
     <button type="button" class="ghost" id="renameCancel">Cancel</button>
     <span class="note" id="renameMsg"></span>
   </form>
-  <div class="card empty" id="empty" hidden><h2>No meters here yet</h2><p class="note">Meters for this system will show up here once their boards are installed and added.</p></div>
+  <div class="card empty" id="empty" hidden><h2>No meters here yet</h2><p class="note" id="emptyMsg">Meters for this system will show up here once their boards are installed and added.</p></div>
+
+  <section id="settingsView" hidden>
+    <div class="card">
+      <h2>Meters</h2>
+      <p class="note">Switch a meter off to hide it from the dashboard and stop its alerts. The board keeps counting, so its history is still there when you switch it back on.</p>
+      <div id="setList"></div>
+    </div>
+  </section>
 
   <section id="dashView" hidden>
     <div id="alerts"></div>
@@ -227,6 +243,7 @@ function sinceLast(){
 // Leak check for a shared well: homes are mostly asleep 1-5 am, so flow should drop near zero.
 // If even the quietest hour last night ran at or above the meter's limit, water is going somewhere.
 const NIGHT_FROM = 1, NIGHT_TO = 5, DEFAULT_NIGHT_GPM = 2;
+const act = sy => sy.meters.filter(m => m.active !== false);   // meters switched on in Settings
 const meterById = id => sites && sites.systems.flatMap(s => s.meters).find(m => m.id === id);
 
 function leakInfo(x, m){
@@ -541,19 +558,23 @@ function drawTabs(){
   sites.systems.forEach(sy => {
     const a = document.createElement('a');
     a.href = '#' + sy.slug; a.textContent = sy.name;
-    if (sy === sys) a.className = 'on';
-    if (sy.meters.some(m => isLeaking(chipData.get(m.id), m.id))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Alert'; a.append(d); }
+    if (sy === sys && !inSettings) a.className = 'on';
+    if (act(sy).some(m => isLeaking(chipData.get(m.id), m.id))) { const d = document.createElement('span'); d.className = 'dot'; d.title = 'Alert'; a.append(d); }
     $('tabs').append(a);
   });
+  const st = document.createElement('a');
+  st.href = '#settings'; st.textContent = '⚙ Settings';
+  if (inSettings) st.className = 'on';
+  $('tabs').append(st);
 }
 
 function drawChips(){
   drawTabs();
   const box = $('meters');
-  box.hidden = !sys || sys.meters.length < 1;
+  box.hidden = inSettings || !sys || act(sys).length < 1;
   if (box.hidden) return;
   box.innerHTML = '';
-  sys.meters.forEach(m => {
+  act(sys).forEach(m => {
     const x = chipData.get(m.id), b = document.createElement('button');
     b.className = 'mchip' + (m === meter ? ' on' : '');
     const n = document.createElement('div'); n.className = 'n';
@@ -619,20 +640,62 @@ function selectMeter(m){
   setStatus('Connecting…'); poll();
 }
 
+let inSettings = false;
 function selectSystem(){
   const slug = location.hash.slice(1);
-  sys = sites.systems.find(s => s.slug === slug) || sites.systems.find(s => s.meters.length) || sites.systems[0];
+  inSettings = slug === 'settings';
+  $('settingsView').hidden = !inSettings;
+  closeRename();
+  if (inSettings) {
+    $('sysName').textContent = 'Settings'; document.title = 'Settings · Water Meters';
+    $('empty').hidden = true; setStatus(''); $('status').className = 'status';
+    selectMeter(null); drawSettings(); return;
+  }
+  sys = sites.systems.find(s => s.slug === slug) || sites.systems.find(s => act(s).length) || sites.systems[0];
   $('sysName').textContent = sys.name;
   document.title = sys.name + ' · Water Meters';
-  $('empty').hidden = sys.meters.length > 0;
-  if (!sys.meters.length) { setStatus(''); $('status').className = 'status'; }
-  selectMeter(sys.meters[0] || null);
+  const list = act(sys);
+  $('empty').hidden = list.length > 0;
+  $('emptyMsg').textContent = sys.meters.length ? 'All meters here are switched off. Turn them back on in Settings.' :
+    'Meters for this system will show up here once their boards are installed and added.';
+  if (!list.length) { setStatus(''); $('status').className = 'status'; }
+  selectMeter(list[0] || null);
 }
+
+function drawSettings(){
+  const box = $('setList'); box.innerHTML = '';
+  sites.systems.forEach(sy => {
+    if (!sy.meters.length) return;
+    const h = document.createElement('h3'); h.textContent = sy.name; box.append(h);
+    sy.meters.forEach(m => {
+      const row = document.createElement('label'); row.className = 'srow';
+      const t = document.createElement('div');
+      const n = document.createElement('div'); n.className = 'sn'; n.textContent = m.name;
+      const s = document.createElement('div'); s.className = 'note';
+      s.textContent = m.active !== false ? 'Active: shown on the dashboard and checked for alerts' : 'Off: hidden, no alerts';
+      t.append(n, s);
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'sw'; cb.checked = m.active !== false;
+      cb.setAttribute('aria-label', (cb.checked ? 'Deactivate ' : 'Activate ') + m.name);
+      cb.addEventListener('change', async () => {
+        cb.disabled = true; s.textContent = 'Saving…';
+        try {
+          const r = await fetch('/api/active', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: m.id, active: cb.checked }) });
+          const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || 'Could not save');
+          m.active = j.active;
+        } catch (e) { cb.checked = m.active !== false; alertMsg(s, e.message); cb.disabled = false; return; }
+        cb.disabled = false; drawSettings(); drawTabs();
+      });
+      row.append(t, cb); box.append(row);
+    });
+  });
+}
+function alertMsg(el, msg){ el.textContent = msg; el.style.color = 'var(--warn)'; }
 
 // Keep the other meters' buttons (and leak dots on the tabs) fresh
 async function pollOthers(){
   if (!sites) return;
-  for (const m of sites.systems.flatMap(s => s.meters)) {
+  for (const m of sites.systems.flatMap(act)) {
     if (meter && m.id === meter.id) continue;
     try { const r = await fetch('/api/data?m=' + encodeURIComponent(m.id), { cache: 'no-store' });
       const j = await r.json(); if (r.ok && !j.error) chipData.set(m.id, j); } catch (e) {}

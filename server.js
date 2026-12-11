@@ -33,26 +33,40 @@ async function particle(id, opts = {}) {
   return r.json();
 }
 
+const HIDE_RE = /^Dashboard hidden: yes$/m;
+const hidden = new Set();    // device ids switched off in Settings
+
 async function loadNames() {
   if (!TOKEN || Date.now() - namesAt < 60000) return;
   namesAt = Date.now();
   await Promise.all([...knownIds].map(async id => {
-    try { const d = await particle(id); const m = (d.notes || '').match(NAME_RE);
-      if (m && m[1].trim()) names.set(id, m[1].trim()); else names.delete(id); } catch (e) {}
+    try { const d = await particle(id); const notes = d.notes || ''; const m = notes.match(NAME_RE);
+      if (m && m[1].trim()) names.set(id, m[1].trim()); else names.delete(id);
+      if (HIDE_RE.test(notes)) hidden.add(id); else hidden.delete(id); } catch (e) {}
   }));
 }
 
-async function saveName(id, name) {
+// Replace (or remove, when line is empty) one "Dashboard ...:" line in the notes
+async function setNoteLine(id, re, line) {
   const d = await particle(id);
-  const rest = (d.notes || '').replace(NAME_RE, '').trim();
-  const notes = (name ? 'Dashboard name: ' + name : '') + (rest ? (name ? '\n' : '') + rest : '');
+  const rest = (d.notes || '').replace(re, '').replace(/\n{2,}/g, '\n').trim();
+  const notes = [line, rest].filter(Boolean).join('\n');
   await particle(id, { method: 'PUT', body: JSON.stringify({ notes }) });
+}
+
+async function saveName(id, name) {
+  await setNoteLine(id, NAME_RE, name ? 'Dashboard name: ' + name : '');
   if (name) names.set(id, name); else names.delete(id);
+}
+
+async function saveActive(id, active) {
+  await setNoteLine(id, HIDE_RE, active ? '' : 'Dashboard hidden: yes');
+  if (active) hidden.delete(id); else hidden.add(id);
 }
 
 function sitesWithNames() {
   return { systems: sites.systems.map(s => ({ ...s, meters: s.meters.map(m => ({
-    ...m, defaultName: m.name, name: names.get(m.id) || m.name })) })) };
+    ...m, defaultName: m.name, name: names.get(m.id) || m.name, active: !hidden.has(m.id) })) })) };
 }
 
 function readBody(req) {
@@ -109,6 +123,15 @@ http.createServer(async (req, res) => {
       caches.delete(id);
       return send(200, { ok: true, mode: j.return_value });
     } catch (e) { return send(502, { error: 'Board did not answer, try again' }); }
+  }
+  if (url === '/api/active' && req.method === 'POST') {
+    const send = (st, o) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    try {
+      const { id, active } = JSON.parse(await readBody(req));
+      if (!knownIds.has(id)) return send(404, { error: 'Unknown meter' });
+      await saveActive(id, !!active);
+      return send(200, { ok: true, active: !!active });
+    } catch (e) { return send(502, { error: 'Could not save, try again' }); }
   }
   if (url === '/api/name' && req.method === 'POST') {
     const send = (st, o) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };

@@ -43,7 +43,7 @@
 #endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(5);
+PRODUCT_VERSION(6);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -450,7 +450,21 @@ void inaRead() {
 
 unsigned long lastSensorMs = 0;
 
+String i2cDiag = "";   // what the board sees on its I2C wires (for troubleshooting)
+
+void scanDiag() {
+    // Line levels with nothing driving them: a powered sensor board's pull-ups read 1
+    Wire.end();
+    pinMode(D0, INPUT); pinMode(D1, INPUT); pinMode(D12, INPUT); delay(2);
+    String lv = String(digitalRead(D0)) + String(digitalRead(D1)) + String(digitalRead(D12));
+    Wire.begin();
+    String found = "";
+    for (uint8_t a = 0x08; a < 0x78; a++) if (i2cPresent(a)) { if (found.length()) found += " "; found += String::format("%02X", a); }
+    i2cDiag = "SDA,SCL,MO=" + lv + " bus:" + (found.length() ? found : String("none"));
+}
+
 void sensorsBegin() {
+    scanDiag();
     Wire.begin();
     bmeBegin();
     adsFound = i2cPresent(ADS_ADDR);
@@ -500,6 +514,7 @@ String dataJson() {
     s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + ",";
     s += "\"sv\":" + num(supplyV, 2) + ",\"sa\":" + num(supplyA, 2) + ",";
     float bat = System.batteryCharge();
+    s += "\"dg\":\"" + i2cDiag + "\",";
     s += "\"si\":" + String(siFound ? (siSoft ? 2 : 1) : 0) + ",";   // Si7021: 0 none, 1 SDA pin, 2 MO pin
     s += "\"bat\":" + (bat < 0 ? String("null") : String((long)(bat + 0.5))) + "}";
     return s;

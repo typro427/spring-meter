@@ -43,7 +43,7 @@
 #endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(6);
+PRODUCT_VERSION(7);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -342,10 +342,14 @@ const uint8_t SI_ADDR = 0x40;
 bool siFound = false;
 double siTempF = NAN, siHum = NAN;
 
+int siUserReg = -1;
 bool isSi7021() {
+    // Anything answering at 0x40 that isn't an INA260 is treated as an Si7021-family
+    // sensor (Si7021 / HTU21D / SHT21 all use the same commands).
     uint8_t r;
-    // user register 1 reads 0x3A after power-up; the INA260 has no register 0xE7
-    return i2cPresent(SI_ADDR) && i2cRead(SI_ADDR, 0xE7, &r, 1) && (r & 0x7E) == 0x3A;
+    if (!i2cPresent(SI_ADDR)) return false;
+    siUserReg = i2cRead(SI_ADDR, 0xE7, &r, 1) ? r : -1;
+    return true;
 }
 
 // Some boards have the Si7021's SDA wire on the pin labeled MO (D12) instead of
@@ -423,12 +427,15 @@ void siRead() {
     }
     Wire.beginTransmission(SI_ADDR); Wire.write(0xF5);            // measure humidity, no hold
     if (Wire.endTransmission() != 0) { siTempF = siHum = NAN; return; }
-    delay(30);
+    delay(40);
     if (Wire.requestFrom(SI_ADDR, (uint8_t)2) != 2) { siTempF = siHum = NAN; return; }
     uint16_t rhCode = (Wire.read() << 8) | Wire.read();
-    uint8_t t[2];
-    if (!i2cRead(SI_ADDR, 0xE0, t, 2)) { siTempF = siHum = NAN; return; }  // temp from that measurement
-    siStore(rhCode, (t[0] << 8) | t[1]);
+    Wire.beginTransmission(SI_ADDR); Wire.write(0xF3);            // measure temperature, no hold
+    if (Wire.endTransmission() != 0) { siTempF = siHum = NAN; return; }
+    delay(90);
+    if (Wire.requestFrom(SI_ADDR, (uint8_t)2) != 2) { siTempF = siHum = NAN; return; }
+    uint16_t tCode = (Wire.read() << 8) | Wire.read();
+    siStore(rhCode & 0xFFFC, tCode & 0xFFFC);
 }
 double supplyV = NAN, supplyA = NAN;
 bool powerOutAlerted = false;
@@ -461,6 +468,7 @@ void scanDiag() {
     String found = "";
     for (uint8_t a = 0x08; a < 0x78; a++) if (i2cPresent(a)) { if (found.length()) found += " "; found += String::format("%02X", a); }
     i2cDiag = "SDA,SCL,MO=" + lv + " bus:" + (found.length() ? found : String("none"));
+    uint8_t r; if (i2cPresent(0x40) && i2cRead(0x40, 0xE7, &r, 1)) i2cDiag += String::format(" ur:%02X", r);
 }
 
 void sensorsBegin() {

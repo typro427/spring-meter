@@ -24,15 +24,21 @@
  *                                             reading when there is no BME280; with a BME280
  *                                             fitted it is reported as the inside-the-box reading
  *
+ * Bleach-bucket float switch (optional): float wire 1 -> D3, wire 2 -> GND.
+ *   Turn it on with the "float" function: "closed" = switch closes when the bucket
+ *   is low, "open" = switch opens when low, "off" = no float. Saved on the board.
+ *
  * Cloud events:
  *   power_out / power_ok - 5 V supply lost / restored (needs the INA260)
  *   spring_daily     - each midnight, yesterday's gallons
  *   spring_no_flow   - no water for NO_FLOW_HOURS
  *   spring_flow_ok   - water flowing again after a no-flow alert
+ *   bleach_low / bleach_ok - float says the bleach bucket is low / refilled
  *
  * Cloud functions:
  *   setGPP  "10"   - gallons per pulse
  *   reset   "all"  - wipe all history and totals
+ *   float   "closed" / "open" / "off" / "status" - bleach float setup (returns 0 off, 1 closed=low, 2 open=low)
  *   valve   "on" / "off" / "status" - switch the relay (returns 1 = on, 0 = off, -1 = no relay)
  */
 
@@ -43,7 +49,7 @@
 #endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(7);
+PRODUCT_VERSION(8);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -502,6 +508,45 @@ void sensorsLoop() {
     if (!siFound && !bmeAddr && !adsFound && !relayFound && !inaFound && millis() - lastScan > 60000) { lastScan = millis(); sensorsBegin(); }
 }
 
+// ---------- Bleach-bucket float switch ----------
+const int FLOAT_PIN = D3;
+const int FLOAT_EE = 3000;               // EEPROM spot for the float setting (clear of the history)
+const uint8_t FLOAT_MAGIC = 0xB1;
+const unsigned long FLOAT_SETTLE_MS = 30000;   // level must hold 30 s (ignores sloshing)
+uint8_t floatMode = 0;                   // 0 = no float, 1 = closed means low, 2 = open means low
+int floatLow = -1;                       // -1 unknown, 0 ok, 1 low
+int floatRaw = -1;
+unsigned long floatChangedMs = 0;
+
+void floatBegin() {
+    uint8_t m[2]; EEPROM.get(FLOAT_EE, m);
+    floatMode = (m[0] == FLOAT_MAGIC && m[1] <= 2) ? m[1] : 0;
+    pinMode(FLOAT_PIN, INPUT_PULLUP);
+    floatLow = -1; floatRaw = -1;
+}
+
+void floatLoop() {
+    if (!floatMode) { floatLow = -1; return; }
+    bool closed = digitalRead(FLOAT_PIN) == LOW;
+    int low = (floatMode == 1) ? closed : !closed;
+    if (low != floatRaw) { floatRaw = low; floatChangedMs = millis(); }
+    if (floatLow == -1) { floatLow = low; return; }            // first reading at start-up
+    if (low != floatLow && millis() - floatChangedMs >= FLOAT_SETTLE_MS) {
+        floatLow = low;
+        Particle.publish(low ? "bleach_low" : "bleach_ok", "");
+    }
+}
+
+int floatFn(String arg) {
+    arg.toLowerCase(); arg.trim();
+    int m = -1;
+    if (arg == "off" || arg == "none") m = 0;
+    else if (arg == "closed" || arg == "closed=low") m = 1;
+    else if (arg == "open" || arg == "open=low") m = 2;
+    if (m >= 0) { uint8_t v[2] = { FLOAT_MAGIC, (uint8_t)m }; EEPROM.put(FLOAT_EE, v); floatMode = m; floatLow = -1; floatRaw = -1; }
+    return floatMode;
+}
+
 String num(double v, int decimals) {
     if (v != v) return "null";      // NaN = sensor missing
     return String(v, decimals);
@@ -522,6 +567,7 @@ String dataJson() {
     s += "\"rly\":" + String(relayFound ? (relayOn ? "1" : "0") : "null") + ",";
     s += "\"sv\":" + num(supplyV, 2) + ",\"sa\":" + num(supplyA, 2) + ",";
     float bat = System.batteryCharge();
+    s += "\"fl\":" + String(floatMode && floatLow >= 0 ? String(floatLow) : String("null")) + ",\"flm\":" + String(floatMode) + ",";
     s += "\"dg\":\"" + i2cDiag + "\",";
     s += "\"si\":" + String(siFound ? (siSoft ? 2 : 1) : 0) + ",";   // Si7021: 0 none, 1 SDA pin, 2 MO pin
     s += "\"bat\":" + (bat < 0 ? String("null") : String((long)(bat + 0.5))) + "}";
@@ -571,8 +617,10 @@ void setup() {
     Particle.function("setGPP", setGPP);
     Particle.function("reset", resetAll);
     Particle.function("valve", valveFn);
+    Particle.function("float", floatFn);
 
     sensorsBegin();
+    floatBegin();
 }
 
 void loop() {
@@ -602,6 +650,7 @@ void loop() {
 
     checkNoFlow();
     sensorsLoop();
+    floatLoop();
 
     if (dirty && millis() - lastSaveMs >= SAVE_INTERVAL_MS) saveData();
 }

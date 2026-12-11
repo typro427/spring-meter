@@ -95,6 +95,21 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify(sitesWithNames()));
   }
+  if (url === '/api/float' && req.method === 'POST') {
+    const send = (st, o) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    try {
+      const { id, mode } = JSON.parse(await readBody(req));
+      if (!knownIds.has(id)) return send(404, { error: 'Unknown meter' });
+      if (!['off', 'closed', 'open'].includes(mode)) return send(400, { error: 'Bad setting' });
+      const r = await fetch(`https://api.particle.io/v1/devices/${encodeURIComponent(id)}/float`, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ arg: mode }), signal: AbortSignal.timeout(20000) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return send(502, { error: r.status === 404 ? 'This board needs the newest firmware first' : 'Board did not answer, try again' });
+      caches.delete(id);
+      return send(200, { ok: true, mode: j.return_value });
+    } catch (e) { return send(502, { error: 'Board did not answer, try again' }); }
+  }
   if (url === '/api/name' && req.method === 'POST') {
     const send = (st, o) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
     try {

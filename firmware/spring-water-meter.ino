@@ -37,6 +37,10 @@
  */
 
 #include "Particle.h"
+#include <math.h>
+#ifndef NAN
+#define NAN (0.0 / 0.0)        // older Device OS versions do not define NAN
+#endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
 PRODUCT_VERSION(4);

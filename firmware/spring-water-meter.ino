@@ -49,7 +49,7 @@
 #endif
 
 // Product firmware version for the McCloud Mountain Water product (raise by 1 for each new upload)
-PRODUCT_VERSION(8);
+PRODUCT_VERSION(9);
 
 SYSTEM_THREAD(ENABLED);
 SerialLogHandler logHandler;
@@ -60,6 +60,10 @@ const double GALLONS_PER_PULSE  = 10.0;   // DAE AS320U-150P
 const int    TIMEZONE_STD       = -5;     // US Eastern (DST handled automatically)
 const int    NO_FLOW_HOURS      = 6;      // alert if no water this long
 const unsigned long DEBOUNCE_MS = 50;
+// A reed switch can flicker as the meter's magnet slowly passes. A closing only
+// counts if the switch had been fully open for at least this long before it, so
+// flicker at the start or end of a pulse is ignored. 1 s still allows ~150 gal/min.
+const unsigned long REARM_MS = 1000;
 const unsigned long SAVE_INTERVAL_MS = 10 * 60 * 1000UL;
 
 const int N_HOURS = 168;   // 7 days of hours
@@ -103,13 +107,16 @@ time_t lastPulseUnix = 0;     // clock time of the most recent pulse (0 = none s
 bool noFlowAlerted = false;
 
 // ---------- Interrupt ----------
+volatile unsigned long lastOpenMs = 0;    // when the switch last opened (0 = open since boot)
 void onPulse() {
     unsigned long now = millis();
-    if (now - lastPulseMs >= DEBOUNCE_MS) {
-        if (lastPulseMs != 0) pulseIntervalMs = now - lastPulseMs;
-        lastPulseMs = now;
-        pendingPulses++;
-    }
+    if (digitalRead(METER_PIN) == HIGH) { lastOpenMs = now; return; }   // switch opened
+    // switch closed: count it only after a long, clean open period
+    if (lastOpenMs != 0 && now - lastOpenMs < REARM_MS) return;       // flicker
+    if (lastPulseMs != 0 && now - lastPulseMs < DEBOUNCE_MS) return;
+    if (lastPulseMs != 0) pulseIntervalMs = now - lastPulseMs;
+    lastPulseMs = now;
+    pendingPulses++;
 }
 
 // ---------- Time helpers ----------
@@ -607,7 +614,7 @@ void checkNoFlow() {
 void setup() {
     pinMode(METER_PIN, INPUT_PULLUP);
     loadData();
-    attachInterrupt(METER_PIN, onPulse, FALLING);
+    attachInterrupt(METER_PIN, onPulse, CHANGE);
 
     Time.zone(TIMEZONE_STD);
     Time.setDSTOffset(1);
